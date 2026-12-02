@@ -354,6 +354,7 @@ pub fn setup_lighting(mut commands: Commands, config: Res<crate::plugins::config
         }
         .build(),
         Transform::from_rotation(Quat::from_rotation_x(-PI / 4.)),
+        crate::plugins::environment::sun_visibility(render_mode),
         crate::plugins::environment::Sun,
         Name::from("Sun"),
     ));

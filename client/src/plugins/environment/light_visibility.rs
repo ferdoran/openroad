@@ -12,10 +12,9 @@
 //! with shadow maps" is.
 //!
 //! So the system is taken out of `PostUpdate` and put back with its original
-//! sets and ordering plus a run condition. A light whose shadow maps were just
-//! switched off still gets one run (the change is visible to the condition),
-//! which clears its cascades' visible lists the way the system does for
-//! shadowless lights.
+//! sets and ordering plus a run condition. The frame after the last light's
+//! shadow maps switch off still gets one run, which clears its cascades'
+//! visible lists the way the system does for shadowless lights.
 
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::ecs::schedule::ScheduleCleanupPolicy;
@@ -57,19 +56,26 @@ impl Plugin for ShadowGatedLightVisibilityPlugin {
     }
 }
 
-/// True while any directional light renders shadow maps, and for the frame a
-/// light's settings change (so a light switching shadows off gets its
+/// True while any directional light renders shadow maps, and for one frame
+/// after the last one stops (so a light switching shadows off gets its
 /// cascade lists cleared).
-pub fn dir_light_shadows_in_use(lights: Query<Ref<DirectionalLight>>) -> bool {
-    lights
-        .iter()
-        .any(|light| light.shadow_maps_enabled || light.is_changed())
+///
+/// The edge is tracked in a `Local`, not read off change detection: the
+/// environment rewrites the sun's color every frame as the time of day moves,
+/// so `is_changed()` held this condition open permanently and the gate never
+/// skipped a frame.
+pub fn dir_light_shadows_in_use(
+    lights: Query<&DirectionalLight>,
+    mut was_in_use: Local<bool>,
+) -> bool {
+    let in_use = lights.iter().any(|light| light.shadow_maps_enabled);
+    let was = std::mem::replace(&mut *was_in_use, in_use);
+    in_use || was
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::ecs::system::RunSystemOnce;
 
     #[test]
     fn shadowless_lights_do_not_need_the_visibility_pass() {
@@ -80,15 +86,16 @@ mod tests {
                 ..default()
             })
             .id();
-        // a fresh condition sees the spawn as a change: one run to settle
-        assert!(world.run_system_once(dir_light_shadows_in_use).unwrap());
 
         let mut condition = IntoSystem::into_system(dir_light_shadows_in_use);
         condition.initialize(&mut world);
-        condition.run((), &mut world).unwrap();
+        assert!(!condition.run((), &mut world).unwrap(), "shadowless: skip");
+
+        // the environment recolors the sun every frame; that alone is no reason
+        world.get_mut::<DirectionalLight>(light).unwrap().color = Color::WHITE;
         assert!(
             !condition.run((), &mut world).unwrap(),
-            "settled, shadowless: skip"
+            "a recolored shadowless light: still skip"
         );
 
         world
@@ -97,5 +104,15 @@ mod tests {
             .shadow_maps_enabled = true;
         assert!(condition.run((), &mut world).unwrap(), "shadows on: run");
         assert!(condition.run((), &mut world).unwrap(), "and keep running");
+
+        world
+            .get_mut::<DirectionalLight>(light)
+            .unwrap()
+            .shadow_maps_enabled = false;
+        assert!(
+            condition.run((), &mut world).unwrap(),
+            "shadows just switched off: one run clears the cascades"
+        );
+        assert!(!condition.run((), &mut world).unwrap(), "then skip again");
     }
 }

@@ -59,3 +59,23 @@ defaults cost ~3 ms"): bindless material slabs (~1.7 ms) and the sky environment
   is a different Bevy 0.19 bug, in the visibility-range uniform fallback; see
   `docs/perf-remote.md`, "The GL 3.3 floor", and ADR 0012.) WebGL2-class limits (no storage buffers) are below the floor
   too: Bevy's FPS overlay frame-time graph needs storage buffers.
+
+## Amendment (2026-10-08): the floor in real hardware
+
+Which cards the floor admits was checked against the wgpu 29 source and the vendors'
+driver history. It is narrower than "anything with DX12 or Vulkan":
+
+- wgpu has had no DX11 backend since 0.19. Its DX12 backend refuses adapters at
+  resource binding tier 1 and drivers below shader model 6.0
+  (`wgpu-hal/src/dx12/adapter.rs`, v29.0.0).
+- **In:** NVIDIA Kepler (GeForce 600/700, DX12 FL 11_0 at binding tier 2, Vulkan 1.2
+  on the last driver line), AMD GCN 1 (Radeon HD 7000, DX12 and Vulkan), Intel
+  Skylake (HD Graphics 500) and newer.
+- **Out on Windows:** Fermi (GeForce 400/500: binding tier 1, no Vulkan), TeraScale
+  (Radeon HD 5000/6000: neither), Intel Sandy Bridge and Ivy Bridge (no DX12), and
+  Haswell/Broadwell with a current driver (Intel switched DX12 off; no Vulkan driver
+  on Windows). These are the GL 3.3 tier above, and stay out of scope.
+
+So the oldest machines the client targets are a Kepler or GCN 1 card, or a Skylake
+iGPU, typically next to a dual-core CPU and 4 GB of RAM. Those are often CPU-bound;
+ADR 0012's amendment adds the `minimal` tier and the host-aware `auto` for them.

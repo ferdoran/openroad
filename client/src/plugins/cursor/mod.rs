@@ -7,6 +7,7 @@ use bevy::window::{CursorIcon, CustomCursor, CustomCursorImage};
 use bevy_inspector_egui::bevy_egui::EguiContexts;
 
 pub mod interactions;
+pub mod pickable_mesh_picking;
 
 /// The camera the cursor ray is cast from. Its ray is what every click
 /// consumer reads: entity selection (`interactions::entity_select`) and

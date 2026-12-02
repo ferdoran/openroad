@@ -44,6 +44,10 @@ unidecode = "0.3.0"
 # own: feature unification gives it Bevy's backends, so no new crate enters the
 # tree.
 wgpu = { version = "29.0.4", default-features = false }
+# ...and reads the installed memory (gpu_probe::host): a 4 GB machine is held
+# to the `low` tier. The version and the one feature Bevy's sysinfo_plugin
+# already pulls in, so again no new crate enters the tree.
+sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 palette = "0.7.2"
 packets = { path = "../packets" }
 bevy_pk2 = { path = "../bevy_pk2" }

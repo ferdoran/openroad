@@ -101,18 +101,33 @@ pub fn apply_status_effects(commands: &mut Commands, row: &SkillDataRow, target:
 /// the local player's click-to-move. (One-shot cast cancellation lives in
 /// the player plugin, which owns the wrapper animation state.)
 pub fn enforce_incapacitation(
-    mut afflicted: Query<(Entity, Option<&mut RemoteMovement>, Has<Player>), IncapacitatedFilter>,
+    mut afflicted: Query<
+        (
+            Entity,
+            Option<&mut RemoteMovement>,
+            Has<Player>,
+            Has<FaceTarget>,
+        ),
+        IncapacitatedFilter,
+    >,
     mut player_commands: ResMut<PlayerCommands>,
     mut commands: Commands,
 ) {
-    for (entity, movement, is_player) in afflicted.iter_mut() {
+    // Every write is guarded: this runs each frame of a stun, and an
+    // unconditional one change-flags the movement and queues a command per
+    // afflicted entity per frame for state that was cleared on the first.
+    for (entity, movement, is_player, facing) in afflicted.iter_mut() {
         if let Some(mut movement) = movement {
-            movement.target = None;
+            if movement.target.is_some() {
+                movement.target = None;
+            }
         }
         if is_player {
             player_commands.stop();
         }
-        commands.entity(entity).remove::<FaceTarget>();
+        if facing {
+            commands.entity(entity).remove::<FaceTarget>();
+        }
     }
 }
 

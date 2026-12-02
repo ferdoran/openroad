@@ -137,15 +137,23 @@ scenes:
 ## 8. On a weak or older GPU
 
 The graphics settings come in presets. `graphics.preset: auto`, the default,
-picks one from your GPU at startup and logs the choice (`graphics preset: medium
-(auto: integrated GPU ...)`):
+picks one from your GPU and your machine at startup and logs the choice
+(`graphics preset: medium (auto: integrated GPU ...)`):
 
 | preset | for | what it gives up |
 |---|---|---|
-| `low` | DX10-class and old integrated GPUs (~2008-2012) | 7x7 regions streamed (2880 view), short fog, no MSAA/FXAA/bloom, low water, 3D at 75% resolution, trees and grass end at 1200 and 30% of them are left out, model and ground textures at half resolution, distant terrain at a quarter and a sixteenth of its triangles, departed areas freed after 10 s |
+| `minimal` | the oldest supported GPUs (GeForce 600/700, Radeon HD 7000, Intel HD Graphics 500-era) on a dual-core with 4 GB | 5x5 regions streamed (1920 view), 3D at 50% resolution, model and ground textures at a quarter, trees and grass end at 800 and half of them are left out, smaller props culled sooner, no rim light or metallic sheen, 4 dungeon lights, and everything `low` gives up |
+| `low` | old discrete cards, or any GPU on a dual-core or 4 GB machine | 7x7 regions streamed (2880 view), short fog, no MSAA/FXAA/bloom, low water, 3D at 75% resolution, trees and grass end at 1200 and 30% of them are left out, model and ground textures at half resolution, distant terrain at a quarter and a sixteenth of its triangles, no rim light or metallic sheen, departed areas freed after 10 s |
 | `medium` | integrated GPUs | 3840 view, no MSAA/bloom, low water, trees and grass end at 2000, coarser distant terrain |
 | `high` | discrete GPUs | nothing: the full look, as the client always shipped |
 | `ultra` | strong machines, never picked automatically | draws further than the original (7680, 11x11 regions) |
+
+`auto` reads the GPU's type, and its name for the generations in the first row:
+an old integrated GPU gets `minimal`, an old discrete card `low`. A dual-core
+CPU or less than 5 GB of memory caps any GPU at `low`, and an integrated GPU on
+a CPU with at most 4 threads gets `low` too. `ultra` is never automatic.
+`OPENROAD_HOST_CORES` and `OPENROAD_HOST_MEMORY_GIB` override what it reads, to
+try the caps on a bigger machine.
 
 Name one to override the choice:
 
@@ -183,14 +191,22 @@ The view settings apply while the game runs. So do `window_settings.fps_limit` a
 `unfocused_fps_limit`, which cap the frame rate. An uncapped old laptop runs hot
 until it throttles, so a cap at what it sustains keeps the frame rate steadier.
 
+On a dual-core, two engine knobs are worth trying, one at a time (restart after
+each): `performance.pipelined_rendering: off` renders on the main thread
+instead of a thread of its own, and `performance.worker_threads` sets how many
+threads Bevy's task pools get in total.
+
 What a 15-year-old PC needs to run the client at all:
 
 - **Windows 10 or later, or Linux.** The Rust standard library and the DX12
   backend both dropped Windows 7/8.
-- **A GPU with a Vulkan or DX12 driver:** GeForce 600 or newer, Radeon HD 7000
-  or newer, Intel HD 4400/4600 or newer. GeForce 400/500 cards have a DX12
-  driver (384.76 or later), but it is slow. Older cards (Radeon HD 5000/6000,
-  GeForce 8 to 200) have only OpenGL. On wgpu's GL backend the client starts
+- **A GPU with a Vulkan or DX12 driver that wgpu accepts:** GeForce 600 or
+  newer, Radeon HD 7000 or newer, Intel HD Graphics 500 (Skylake) or newer.
+  GeForce 400/500 cards have a DX12 driver, but only at resource binding
+  tier 1, which wgpu's DX12 backend rejects, and no Vulkan. Intel's current
+  drivers for Haswell and Broadwell (HD 4400-6000) switched DX12 off, and
+  those chips have no Vulkan driver on Windows. Older cards (Radeon HD
+  5000/6000, GeForce 8 to 200) have only OpenGL. On wgpu's GL backend the client starts
   and draws terrain, but not the world's objects: Bevy 0.19 only takes its
   OpenGL-safe rendering paths in browser builds (see `docs/perf-remote.md`,
   "The GL 3.3 floor"). Intel HD 2000/3000 on Windows has only GL 3.1 and is

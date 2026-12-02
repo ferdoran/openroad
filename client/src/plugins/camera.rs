@@ -746,14 +746,18 @@ fn apply_render_scale(
     scaled: Query<Entity, With<RenderScaled>>,
     mut ui_camera: Query<&mut Camera, (With<Camera2d>, Without<Camera3d>)>,
     mut blit: Query<(&mut Sprite, &mut Transform), With<RenderScaleBlit>>,
+    dynamic: Option<Res<crate::plugins::dynamic_resolution::DynamicRenderScale>>,
 ) {
-    // The live panel/BRP value wins once seeded; config is the fallback for the
-    // frames before `seed_terrain_settings_from_config` has run, and for any
-    // build without the resource at all.
+    // Dynamic resolution, while on, decides. Otherwise the live panel/BRP
+    // value wins once seeded; config is the fallback for the frames before
+    // `seed_terrain_settings_from_config` has run, and for any build without
+    // the resource at all.
     let requested = crate::plugins::config::graphics::RenderScale(
-        settings
-            .map(|s| s.render_scale)
-            .unwrap_or(config.graphics.render_scale.0),
+        dynamic.and_then(|dynamic| dynamic.0).unwrap_or_else(|| {
+            settings
+                .map(|s| s.render_scale)
+                .unwrap_or(config.graphics.render_scale.0)
+        }),
     );
 
     let Ok(window) = windows.single() else {
@@ -988,6 +992,12 @@ fn apply_window_camera_msaa(
                 commands
                     .entity(entity)
                     .insert(bevy::core_pipeline::prepass::DepthPrepass);
+                // `graphics.occlusion_culling` reads the prepass's depth
+                if config.graphics.occlusion_culling {
+                    commands
+                        .entity(entity)
+                        .insert(bevy::render::occlusion_culling::OcclusionCulling);
+                }
             }
             // `graphics.sky_reflections`: the spawn sites always attach the sky
             // environment map; without it no lit pixel samples it at all.
@@ -1249,9 +1259,16 @@ fn switch_camera(
         return;
     };
 
+    // Compared first: a `Camera` write marks it changed, and Bevy's
+    // `camera_system` then recomputes both cameras' projection and target
+    // info, every frame for a flag that flips only on the debug hotkey.
     let is_debug_mode = *app_mode.get() == AppMode::DebugMode;
-    fly_cam.is_active = is_debug_mode;
-    player_cam.is_active = !is_debug_mode;
+    if fly_cam.is_active != is_debug_mode {
+        fly_cam.is_active = is_debug_mode;
+    }
+    if player_cam.is_active == is_debug_mode {
+        player_cam.is_active = !is_debug_mode;
+    }
 }
 
 pub fn despawn_cinematic_camera<T>(

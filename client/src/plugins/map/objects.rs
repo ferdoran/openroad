@@ -621,11 +621,13 @@ pub fn load_terrain_objects_system(
                                         if already_spawned {
                                             return;
                                         }
+                                        // Out of budget: nothing more this frame.
+                                        // Charged below, only for a placement
+                                        // that is actually spawned.
                                         if budget <= 0 {
                                             all_spawned = false;
                                             return;
                                         }
-                                        budget -= 1;
                                         {
                                             let (x, z) = object.region_id.to_x_z();
                                             let (cx, cz) = terrain.to_x_z();
@@ -678,6 +680,18 @@ pub fn load_terrain_objects_system(
                                             // (scale.x = -1). Derive whether their meshes need
                                             // reversed winding from the transform determinant,
                                             // via the single shared rule (see `needs_winding_reversal`).
+                                            //
+                                            // The budget is charged here, after the
+                                            // skips above. A thinned vegetation
+                                            // placement or an unknown id never enters
+                                            // `spawned`, so it is skipped again on every
+                                            // walk of this region. Charged up front,
+                                            // those skips used the whole budget every
+                                            // frame once they outnumbered it (`minimal`:
+                                            // 24 a frame, half the vegetation thinned),
+                                            // the region never completed, and most of
+                                            // its objects never spawned.
+                                            budget -= 1;
                                             let mut object_entity =
                                                 parent.spawn((transform, Visibility::default()));
                                             spawned.0.insert(obj_key, object_entity.id());

@@ -41,6 +41,7 @@ pub mod hud;
 pub mod input;
 pub mod nameplates;
 pub mod network;
+pub mod performance;
 pub mod preset;
 mod scene;
 pub mod selection;
@@ -148,6 +149,9 @@ pub struct ClientConfig {
     /// Combat presentation (knockdown dwell).
     #[serde(default)]
     pub combat: combat::CombatSettings,
+    /// Task pool size and pipelined rendering (`performance.rs`).
+    #[serde(default)]
+    pub performance: performance::PerformanceSettings,
     /// The GPU the renderer will use, probed while the config was loaded
     /// (`gpu_probe`); `None` when no adapter was found. Not configured.
     #[serde(skip)]
@@ -188,26 +192,31 @@ impl ClientConfig {
     pub(crate) fn from_file(name: &str) -> Result<Self, config::ConfigError> {
         // Unit tests build configs from the shipped example and must not
         // depend on the machine's GPU: under test, `auto` resolves as for a
-        // discrete GPU (`high`, the look the built-in defaults describe).
+        // discrete GPU on an unconstrained host (`high`, the look the built-in
+        // defaults describe).
         #[cfg(test)]
-        let probe = preset::test_discrete_gpu;
+        let (probe, host) = (
+            preset::test_discrete_gpu,
+            preset::HostSummary::UNCONSTRAINED,
+        );
         #[cfg(not(test))]
-        let probe = gpu_probe::probe;
-        Self::from_file_with(name, probe)
+        let (probe, host) = (gpu_probe::probe, gpu_probe::host());
+        Self::from_file_with(name, probe, host)
     }
 
-    /// [`from_file`](Self::from_file) with the GPU probe injected, so tests
-    /// resolve `preset: auto` without a GPU.
+    /// [`from_file`](Self::from_file) with the GPU probe and the host injected,
+    /// so tests resolve `preset: auto` without a GPU.
     ///
     /// Two passes: the first reads only `graphics.preset` (resolving `auto`
-    /// from the probed GPU), the second layers that preset's YAML *under* the
-    /// user's file. config-rs merges sources key by key, so every key the user
-    /// sets wins over the preset (see `preset.rs`). The probe runs whatever
-    /// the preset: plugin registration also depends on the GPU class (see
-    /// [`Self::gpu`]).
+    /// from the probed GPU and the host), the second layers that preset's YAML
+    /// *under* the user's file. config-rs merges sources key by key, so every
+    /// key the user sets wins over the preset (see `preset.rs`). The probe runs
+    /// whatever the preset: plugin registration also depends on the GPU class
+    /// (see [`Self::gpu`]).
     pub(crate) fn from_file_with(
         name: &str,
         probe: impl FnOnce() -> Option<preset::GpuSummary>,
+        host: preset::HostSummary,
     ) -> Result<Self, config::ConfigError> {
         let gpu = probe();
         let user = config::File::with_name(name);
@@ -220,7 +229,7 @@ impl ClientConfig {
                 err => Err(err),
             })?;
         let resolved = match requested {
-            preset::QualityPreset::Auto => preset::tier_for(gpu.as_ref()),
+            preset::QualityPreset::Auto => preset::tier_for(gpu.as_ref(), &host),
             tier => preset::ResolvedPreset {
                 tier,
                 reason: "set in config.yaml".into(),
@@ -506,12 +515,15 @@ mod tests {
             serde_yaml::to_string(&config).expect("serialize"),
         )
         .expect("write");
-        let loaded =
-            ClientConfig::from_file_with(dir.join("config").to_str().expect("utf-8"), || {
+        let loaded = ClientConfig::from_file_with(
+            dir.join("config").to_str().expect("utf-8"),
+            || {
                 // `auto` would make this GPU `high`: the explicit `low` must win
                 preset::test_discrete_gpu()
-            })
-            .expect("loads");
+            },
+            preset::HostSummary::UNCONSTRAINED,
+        )
+        .expect("loads");
         std::fs::remove_dir_all(&dir).ok();
 
         let resolved = loaded.graphics.resolved_preset.expect("resolved");
@@ -527,15 +539,19 @@ mod tests {
     /// `auto` asks the probe, and only `auto` does.
     #[test]
     fn auto_resolves_through_the_probe() {
-        let config = ClientConfig::from_file_with(&example_config_name(), || {
-            Some(preset::GpuSummary {
-                name: "old card".into(),
-                backend: "Gl".into(),
-                kind: preset::GpuKind::Discrete,
-                compute: false,
-                gl: true,
-            })
-        })
+        let config = ClientConfig::from_file_with(
+            &example_config_name(),
+            || {
+                Some(preset::GpuSummary {
+                    name: "old card".into(),
+                    backend: "Gl".into(),
+                    kind: preset::GpuKind::Discrete,
+                    compute: false,
+                    gl: true,
+                })
+            },
+            preset::HostSummary::UNCONSTRAINED,
+        )
         .expect("config.example.yaml loads");
         let resolved = config.graphics.resolved_preset.expect("resolved");
         assert_eq!(resolved.tier, preset::QualityPreset::Low);
