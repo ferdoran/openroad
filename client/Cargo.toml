@@ -11,16 +11,16 @@ license.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
-bevy_asset_loader = { version = "0.27", features = ["progress_tracking"] }
-bevy_brp_extras = "0.21.0"
+bevy_asset_loader = { version = "0.28.1", features = ["progress_tracking"] }
+bevy_brp_extras = "0.24.0"
 # Only to reach `bevy_render`'s `gles` feature (wgpu's native OpenGL backend),
 # which the `bevy` crate does not re-export; see the `gles` feature below. Renamed
 # on purpose: Bevy's derive macros generate `bevy_render::` paths when a
 # dependency is literally named `bevy_render`, which breaks every non-gles build.
-bevy_render_gles = { package = "bevy_render", version = "0.19", default-features = false, optional = true }
-bevy-inspector-egui = "0.37"
-bevy_egui = "0.40"
-bevy_tweening = "0.16"
+bevy_render_gles = { package = "bevy_render", version = "0.20.1", default-features = false, optional = true }
+bevy-inspector-egui = "0.38"
+bevy_egui = "0.43"
+bevy_tweening = "0.17"
 bytes = { workspace = true }
 byteorder = { workspace = true }
 bytemuck = "1.13.1"
@@ -30,7 +30,7 @@ ddsfile = "0.5.2"
 encoding = {version = "0.2"}
 futures = "0.3"
 futures-lite = "2.5"
-iyes_progress = "0.17"
+iyes_progress = "0.18"
 mac_address = "1.1.7"
 num_enum = "0.7.3"
 pk2 = "0.1.0"
@@ -43,7 +43,7 @@ unidecode = "0.3.0"
 # re-export it. The same version Bevy already pulls in, with no features of its
 # own: feature unification gives it Bevy's backends, so no new crate enters the
 # tree.
-wgpu = { version = "29.0.4", default-features = false }
+wgpu = { version = "30.0.2", default-features = false }
 palette = "0.7.2"
 packets = { path = "../packets" }
 bevy_pk2 = { path = "../bevy_pk2" }

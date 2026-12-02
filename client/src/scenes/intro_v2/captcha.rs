@@ -189,117 +189,107 @@ fn captcha_modal(
     // screen is therefore an openroad convention, not a reproduction; only the
     // 400x180 box art and the child rects below come from the original.
     bsn! {
-        modal_scrim()
+        @modal_scrim()
         CaptchaModal
         Name("Captcha Modal V2")
         TabGroup::new(0)
         Children [
-            (
-                modal_plate(window, CAPTCHA_BOX_W, CAPTCHA_BOX_H)
+            @modal_plate(window, CAPTCHA_BOX_W, CAPTCHA_BOX_H)
+            Children [
+                Text({caption})
+                TextFont { font: FontSourceTemplate::Handle({caption_font}), font_size: {FontSize::Px(12.0)} }
+                TextColor(Color::WHITE)
+                Node {
+                    position_type: PositionType::Absolute,
+                    align_self: AlignSelf::Center,
+                    width: px(229),
+                    height: px(15),
+                    left: px(85),
+                    top: px(18),
+                }
+                --
+                Text({notice})
+                TextFont { font: FontSourceTemplate::Handle({description_font}), font_size: {FontSize::Px(12.0)} }
+                TextColor(Color::WHITE)
+                Node {
+                    position_type: PositionType::Absolute,
+                    align_self: AlignSelf::Center,
+                    width: px(336),
+                    height: px(40),
+                    left: px(32),
+                    top: px(40),
+                }
+                --
+                ImageNode { image: {captcha_image} }
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: px(200),
+                    height: px(64),
+                    top: px(80),
+                    left: px(33),
+                }
+                --
+                @text_input(input_font, 0)
+                CaptchaInput
+                EditableTextFilter::new(char::is_alphanumeric)
+                Node {
+                    position_type: PositionType::Absolute,
+                    align_self: AlignSelf::Center,
+                    width: px(95),
+                    height: px(15),
+                    left: px(260),
+                    top: px(88),
+                }
+                --
+                @image_button(confirm_button_style(assets), 55.0, 18.0)
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: px(55),
+                    height: px(18),
+                    top: px(121),
+                    left: px(257),
+                }
                 Children [
-                    (
-                        Text({caption})
-                        TextFont { font: FontSourceTemplate::Handle({caption_font}), font_size: {FontSize::Px(12.0)} }
-                        TextColor(Color::WHITE)
-                        Node {
-                            position_type: PositionType::Absolute,
-                            align_self: AlignSelf::Center,
-                            width: px(229),
-                            height: px(15),
-                            left: px(85),
-                            top: px(18),
-                        }
-                    ),
-                    (
-                        Text({notice})
-                        TextFont { font: FontSourceTemplate::Handle({description_font}), font_size: {FontSize::Px(12.0)} }
-                        TextColor(Color::WHITE)
-                        Node {
-                            position_type: PositionType::Absolute,
-                            align_self: AlignSelf::Center,
-                            width: px(336),
-                            height: px(40),
-                            left: px(32),
-                            top: px(40),
-                        }
-                    ),
-                    (
-                        ImageNode { image: {captcha_image} }
-                        Node {
-                            position_type: PositionType::Absolute,
-                            width: px(200),
-                            height: px(64),
-                            top: px(80),
-                            left: px(33),
-                        }
-                    ),
-                    (
-                        text_input(input_font, 0)
-                        CaptchaInput
-                        EditableTextFilter::new(char::is_alphanumeric)
-                        Node {
-                            position_type: PositionType::Absolute,
-                            align_self: AlignSelf::Center,
-                            width: px(95),
-                            height: px(15),
-                            left: px(260),
-                            top: px(88),
-                        }
-                    ),
-                    (
-                        image_button(confirm_button_style(assets), 55.0, 18.0)
-                        Node {
-                            position_type: PositionType::Absolute,
-                            width: px(55),
-                            height: px(18),
-                            top: px(121),
-                            left: px(257),
-                        }
-                        Children [
-                            // label() starts transparent for the fade systems,
-                            // which never run on this modal, so force it white.
-                            (
-                                label(&confirm, confirm_font, 12.0)
-                                TextColor(Color::WHITE)
-                            ),
-                        ]
-                        on(move |_activate: On<Activate>,
-                            connection_query: Query<&SilkroadConnection, With<GatewayConnection>>,
-                            input_query: Query<&EditableText, With<CaptchaInput>>,
-                            modal_query: Query<Entity, With<CaptchaModal>>,
-                            options: Res<GameOptions>,
-                            mut commands: Commands| {
-                            let Ok(connection) = connection_query.single() else {
-                                return;
-                            };
-                            let Ok(input) = input_query.single() else {
-                                return;
-                            };
-
-                            let frame = Packet::from(LoginCaptchaConfirmRequest {
-                                code: input.value().to_string(),
-                            })
-                            .into();
-
-                            connection
-                                .get_sender()
-                                .send(frame)
-                                .expect("failed to send LoginCaptchaConfirmRequest");
-
-                            commands.remove_resource::<CaptchaImageV2>();
-                            if let Ok(modal) = modal_query.single() {
-                                commands.entity(modal).despawn();
-                            }
-                            if let Some(playback) = options.audio.fx_playback() {
-                                commands.spawn((
-                                    AudioPlayer::new(confirm_sound.clone()),
-                                    playback,
-                                ));
-                            }
-                        })
-                    ),
+                    // label() starts transparent for the fade systems,
+                    // which never run on this modal, so force it white.
+                    @label(&confirm, confirm_font, 12.0)
+                    TextColor(Color::WHITE)
                 ]
-            ),
+                on(move |_activate: On<Activate>,
+                    connection_query: Query<&SilkroadConnection, With<GatewayConnection>>,
+                    input_query: Query<&EditableText, With<CaptchaInput>>,
+                    modal_query: Query<Entity, With<CaptchaModal>>,
+                    options: Res<GameOptions>,
+                    mut commands: Commands| {
+                    let Ok(connection) = connection_query.single() else {
+                        return;
+                    };
+                    let Ok(input) = input_query.single() else {
+                        return;
+                    };
+
+                    let frame = Packet::from(LoginCaptchaConfirmRequest {
+                        code: input.value().to_string(),
+                    })
+                    .into();
+
+                    connection
+                        .get_sender()
+                        .send(frame)
+                        .expect("failed to send LoginCaptchaConfirmRequest");
+
+                    commands.remove_resource::<CaptchaImageV2>();
+                    if let Ok(modal) = modal_query.single() {
+                        commands.entity(modal).despawn();
+                    }
+                    if let Some(playback) = options.audio.fx_playback() {
+                        commands.spawn((
+                            AudioPlayer::new(confirm_sound.clone()),
+                            playback,
+                        ));
+                    }
+                })
+            ]
         ]
     }
 }

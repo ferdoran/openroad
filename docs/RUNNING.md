@@ -191,7 +191,7 @@ What a 15-year-old PC needs to run the client at all:
   or newer, Intel HD 4400/4600 or newer. GeForce 400/500 cards have a DX12
   driver (384.76 or later), but it is slow. Older cards (Radeon HD 5000/6000,
   GeForce 8 to 200) have only OpenGL. On wgpu's GL backend the client starts
-  and draws terrain, but not the world's objects: Bevy 0.19 only takes its
+  and draws terrain, but not the world's objects: Bevy (still in 0.20.1) only takes its
   OpenGL-safe rendering paths in browser builds (see `docs/perf-remote.md`,
   "The GL 3.3 floor"). Intel HD 2000/3000 on Windows has only GL 3.1 and is
   out of reach.
