@@ -5,6 +5,7 @@ pub mod assets;
 pub mod camera;
 pub mod combat;
 pub mod diagnostics;
+pub mod dynamic_resolution;
 pub mod environment;
 pub mod frame_pacing;
 pub mod gm;

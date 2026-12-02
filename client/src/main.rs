@@ -10,8 +10,6 @@ use crate::plugins::dev::DevPlugin;
 use crate::plugins::dynamic_resource_loader::DynamicResourceLoaderPlugin;
 use crate::plugins::textdata::TextdataPlugin;
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSamplerDescriptor};
-use bevy::picking::mesh_picking::ray_cast::RayCastVisibility;
-use bevy::picking::mesh_picking::{MeshPickingPlugin, MeshPickingSettings};
 use bevy::prelude::*;
 use bevy::remote::RemotePlugin;
 use bevy::render::render_asset::RenderAssetBytesPerFrame;
@@ -233,6 +231,15 @@ fn main() {
     let anisotropy = config.graphics.anisotropy.clamp();
     assets::m::block_splat_material::TILE_ANISOTROPY
         .store(anisotropy, std::sync::atomic::Ordering::Relaxed);
+    // `performance`: task pool size and pipelined rendering
+    let mut engine = DefaultPlugins.build().set(bevy::app::TaskPoolPlugin {
+        task_pool_options: config.performance.task_pool_options(),
+    });
+    if config.performance.pipelined_rendering
+        == plugins::config::performance::PipelinedRendering::Off
+    {
+        engine = engine.disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>();
+    }
     app.insert_resource(config)
         // Read straight out of Media.pk2 before the app ticks: the gateway
         // connect fires on the first frame, so the asset server would deliver
@@ -241,8 +248,7 @@ fn main() {
         .insert_resource(material_defaults)
         .add_plugins((
             SroAssetPlugin,
-            DefaultPlugins
-                .build()
+            engine
                 // Nothing in the client reads gamepads, yet gilrs would poll
                 // every one each frame. (`GltfPlugin` is just as unused but
                 // cannot go the same way: with the `bevy_gltf` feature on,
@@ -381,18 +387,13 @@ fn main() {
         .add_plugins(plugins::frame_pacing::FramePacingPlugin)
         // `graphics.gpu_light_clustering`
         .add_plugins(plugins::light_clustering::LightClusteringPlugin)
-        // 3d raycast picking for the character selection previews. Strictly
-        // opt-in via markers (`Pickable` on meshes, `MeshPickingCamera` on the
-        // camera) so the world scene's terrain is never raycast.
-        .add_plugins(MeshPickingPlugin)
-        .insert_resource(MeshPickingSettings {
-            require_markers: true,
-            // Any: the entity-click hit proxies (entity_select) are
-            // deliberately Hidden — raycastable volumes that never render.
-            // Everything is still marker-opted, so this only widens picking
-            // to those proxies (and culled-but-marked meshes, harmless).
-            ray_cast_visibility: RayCastVisibility::Any,
-        });
+        // 3d raycast picking for the character selection previews and world
+        // entity selection. Strictly opt-in via markers (`Pickable` on meshes,
+        // `MeshPickingCamera` on the camera), and only the marked meshes are
+        // ever tested — Bevy's own `MeshPickingPlugin` sweeps every mesh's
+        // AABB first. Hidden meshes count: the entity-click hit proxies
+        // (entity_select) are deliberately Hidden raycastable volumes.
+        .add_plugins(plugins::cursor::pickable_mesh_picking::PickableMeshPickingPlugin);
 
     // The measurement tier (config.yaml `diagnostics`, implied by `dev_tools`).
     // Cheap enough to leave on while taking a baseline — that is the point of
@@ -476,6 +477,10 @@ fn main() {
             StateInspectorPlugin::<GameState>::default().run_if(plugins::dev::dev_windows_visible),
         ));
     }
+
+    // `graphics.dynamic_resolution`. After the diagnostics tier: it adds the
+    // pipeline timings it reads only when that tier did not.
+    app.add_plugins(plugins::dynamic_resolution::DynamicResolutionPlugin);
 
     app.run();
 }

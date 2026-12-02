@@ -96,3 +96,25 @@ when the environment profiles pull the fog in to 800-1200.
 - The GL 3.3 floor (ADR 0011's open item) is reachable in principle: under
   WebGL2-class limits a single Bevy 0.19 bug blocks it (`docs/perf-remote.md`,
   "The GL 3.3 floor").
+
+## Amendment (2026-10-08): `minimal`, and an `auto` that reads the machine
+
+- **A fifth tier, `minimal`,** sits below `low` for ADR 0011's floor: 5x5 regions
+  (1920 view), 50% render scale, quarter textures, half the vegetation ending at 800,
+  smaller props culled sooner, no rim light or metallic sheen, 4 dungeon lights.
+  It gives up no lighting: unlit objects measured ~0.9 ms at most and lose the
+  day/night ambient tint, so the tier keeps lit materials. Vanilla lighting hides
+  the sun's light entity instead, which takes the directional-light loop out of
+  every lit fragment at no visual cost.
+- **`low` and `minimal` turn off rim and sheen.** Characters and equipment then use
+  plain `StandardMaterial`: fewer pipelines, more batching, fewer texture samples.
+  The selection highlight is separate and unaffected.
+- **`auto` reads more than the device type.** A GeForce 600 reports the same
+  "discrete GPU" as a current card, so the old rule gave it `high`. `auto` now also
+  matches the adapter name against the floor's generations (an old integrated GPU
+  gives `minimal`, an old discrete card `low`), caps any GPU at `low` on a
+  dual-core or below 5 GB of memory, and gives an integrated GPU on a CPU with at
+  most 4 threads `low` rather than `medium`. The name list is deliberately short:
+  a miss falls back to the device-type rule, and the log names the rule that fired.
+- `OPENROAD_HOST_CORES` and `OPENROAD_HOST_MEMORY_GIB` override what `auto` reads,
+  the way `OPENROAD_GPU_BASELINE` emulates the GPU floor.

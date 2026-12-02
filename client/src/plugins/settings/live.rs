@@ -144,6 +144,14 @@ pub const SETTINGS_AUDIT: &[SettingsGroup] = &[
                which implies it, via ClientConfig::diagnostics_enabled",
     },
     SettingsGroup {
+        field: "performance",
+        liveness: Liveness::Restart,
+        note: "main.rs reads it while building DefaultPlugins: the task pool \
+               size goes into TaskPoolPlugin, and pipelined_rendering: off \
+               disables PipelinedRenderingPlugin. Both exist only before the \
+               App runs, so restart by construction",
+    },
+    SettingsGroup {
         field: "dev_tools",
         liveness: Liveness::Restart,
         note: "read at four registration sites and nowhere else: main.rs \

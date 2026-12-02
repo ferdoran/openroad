@@ -51,6 +51,14 @@ pub struct PausedAnimationGraph(pub AnimationGraphHandle);
 #[derive(Component)]
 pub struct AnimationCullExempt;
 
+/// Holds every animated root at or below this entity, whatever its distance.
+/// The inventory's paper-doll clone carries it while the inventory is closed.
+/// The clone stands near the player, so the distance gate never pauses it,
+/// and without this it would pose a full skeleton every frame for a camera
+/// that is switched off.
+#[derive(Component)]
+pub struct AnimationHeld;
+
 /// Swaps `AnimationGraphHandle` out of/into animated roots by camera
 /// distance, with the same fully-fogged threshold and hysteresis as
 /// `cull_effect_simulation`. Scoped to `AnimationLibrary` roots (resources
@@ -86,6 +94,7 @@ pub fn cull_distant_animations(
     >,
     parents: Query<&ChildOf>,
     placements: Query<(), With<MapObject>>,
+    held: Query<(), With<AnimationHeld>>,
     views: Query<&ViewVisibility>,
     lights: Query<&DirectionalLight>,
     mut last_seen: Local<EntityHashMap<f32>>,
@@ -115,6 +124,8 @@ pub fn cull_distant_animations(
 
     for (root, global, graph, stashed, exempt, meshes) in &roots {
         let (pause, resume) = if !settings.play_animations {
+            (true, false)
+        } else if !held.is_empty() && is_held(root, &parents, &held) {
             (true, false)
         } else if exempt {
             (false, true)
@@ -179,6 +190,14 @@ fn is_map_prop(
         .iter_ancestors(root)
         .take(2)
         .any(|ancestor| placements.contains(ancestor))
+}
+
+/// The root or one of its ancestors carries [`AnimationHeld`].
+fn is_held(root: Entity, parents: &Query<&ChildOf>, held: &Query<(), With<AnimationHeld>>) -> bool {
+    held.contains(root)
+        || parents
+            .iter_ancestors(root)
+            .any(|ancestor| held.contains(ancestor))
 }
 
 pub struct AnimationCullingPlugin;
@@ -283,6 +302,31 @@ mod tests {
             "beyond the fully-fogged distance the handle is stashed"
         );
         assert!(world.get::<PausedAnimationGraph>(root).is_some());
+    }
+
+    /// The paper-doll clone with the inventory closed: near the camera, but an
+    /// `AnimationHeld` ancestor pauses it, and removing the hold resumes it.
+    #[test]
+    fn a_held_ancestor_pauses_a_near_root() {
+        let (mut world, root) = world_with(Vec3::new(0.0, 0.0, 40.0));
+        let clone = world.spawn(AnimationHeld).id();
+        world.entity_mut(root).insert(ChildOf(clone));
+        world
+            .run_system_once(cull_distant_animations)
+            .expect("system runs and its commands are applied");
+        assert!(
+            world.get::<PausedAnimationGraph>(root).is_some(),
+            "held: stashed"
+        );
+
+        world.entity_mut(clone).remove::<AnimationHeld>();
+        world
+            .run_system_once(cull_distant_animations)
+            .expect("system runs and its commands are applied");
+        assert!(
+            world.get::<AnimationGraphHandle>(root).is_some(),
+            "released: the near root animates again"
+        );
     }
 
     /// A map prop near the camera: its root is anchored on an `.o2`

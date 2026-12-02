@@ -20,6 +20,7 @@ use bevy::light::AmbientLight;
 use bevy::math::Vec3A;
 use bevy::prelude::*;
 
+use crate::plugins::animation_culling::AnimationHeld;
 use crate::plugins::camera::CameraLayers;
 use crate::plugins::dynamic_resource_loader::{
     MirroredResource, PendingItemAttachment, PreferredAnimationGroup, UnloadedResource,
@@ -306,17 +307,29 @@ pub fn aim_paperdoll_camera(
     }
 }
 
-/// Render the paper-doll only while the inventory window is open.
+/// Render and animate the paper-doll only while the inventory window is open.
+/// Compared every frame rather than on `InventoryState` changes, so a clone
+/// rebuilt while the window is closed (an equipment change) starts out held.
 pub fn update_paperdoll_activity(
     state: Res<InventoryState>,
     mut cameras: Query<&mut Camera, With<PaperDollCamera>>,
+    clones: Query<(Entity, Has<AnimationHeld>), With<PaperDollClone>>,
+    mut commands: Commands,
 ) {
-    if !state.is_changed() {
-        return;
-    }
     for mut camera in cameras.iter_mut() {
         if camera.is_active != state.open {
             camera.is_active = state.open;
+        }
+    }
+    for (clone, held) in &clones {
+        match (state.open, held) {
+            (true, true) => {
+                commands.entity(clone).remove::<AnimationHeld>();
+            }
+            (false, false) => {
+                commands.entity(clone).insert(AnimationHeld);
+            }
+            _ => {}
         }
     }
 }

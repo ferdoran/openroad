@@ -98,6 +98,10 @@ pub struct GraphicsSettings {
     pub water: WaterSettings,
     #[serde(default)]
     pub render_scale: RenderScale,
+    /// Lets the render scale follow the frame time; see
+    /// `plugins/dynamic_resolution.rs`.
+    #[serde(default)]
+    pub dynamic_resolution: DynamicResolutionSettings,
     #[serde(default)]
     pub tonemapping: TonemappingConfig,
     /// Depth-only prepass on the window cameras, so the main pass shades each
@@ -121,6 +125,16 @@ pub struct GraphicsSettings {
     /// either. Sheen materials keep their own sphere maps either way. Restart-only.
     #[serde(default)]
     pub sky_reflections: bool,
+    /// Bevy's two-phase GPU occlusion culling on the window cameras: meshes
+    /// hidden behind last frame's depth are dropped before they are drawn.
+    /// Needs `depth_prepass` and a GPU that runs Bevy's GPU culling (Bevy's
+    /// startup line "GPU preprocessing is fully supported on this device"
+    /// says it does); ignored otherwise. Off (the default) until it measures as a win: it
+    /// adds a depth-pyramid pass every frame, which only pays where many
+    /// objects hide behind walls (a town), and the open overworld is not
+    /// that. Restart-only.
+    #[serde(default)]
+    pub occlusion_culling: bool,
 }
 
 /// Which water shader the streamed water planes use.
@@ -222,6 +236,48 @@ impl RenderScale {
     }
 }
 
+/// `graphics.dynamic_resolution`: the render scale follows the frame time
+/// between `min_scale` and `max_scale`, lowered only while the GPU is the
+/// bottleneck (`plugins/dynamic_resolution.rs`). Off by default and on `high`
+/// and `ultra`; `low` and `minimal` turn it on. `render_scale` is where it
+/// starts. Live.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(default)]
+pub struct DynamicResolutionSettings {
+    pub enabled: bool,
+    /// The frame rate it aims for. Below it by 10 % on a GPU-bound frame, the
+    /// scale drops; above it by 25 %, the scale climbs back.
+    pub target_fps: f32,
+    pub min_scale: f32,
+    pub max_scale: f32,
+}
+
+impl Default for DynamicResolutionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            target_fps: 30.0,
+            min_scale: 0.5,
+            max_scale: 1.0,
+        }
+    }
+}
+
+impl DynamicResolutionSettings {
+    /// `(min, max)` within the render scale's own `MIN..=1.0`, and ordered.
+    pub fn range(&self) -> (f32, f32) {
+        let clamp = |v: f32| {
+            if v.is_finite() {
+                v.clamp(RenderScale::MIN, 1.0)
+            } else {
+                1.0
+            }
+        };
+        let (a, b) = (clamp(self.min_scale), clamp(self.max_scale));
+        (a.min(b), a.max(b))
+    }
+}
+
 /// Percentage-closer filtering kernel for shadow edges.
 ///
 /// The idea: this is a **per-lit-pixel** cost, not a shadow-map cost, so it
@@ -243,7 +299,10 @@ impl RenderScale {
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ShadowFiltering {
-    /// One hardware comparison sample. Fastest; hard edges.
+    /// One hardware comparison sample. Fastest; hard edges. `snake_case`
+    /// spells it `hardware2x2`; `hardware_2x2` is what `config.example.yaml`
+    /// documents, so both are accepted.
+    #[serde(alias = "hardware_2x2")]
     Hardware2x2,
     /// Bevy's default: 9 samples, ~5x5 kernel.
     #[default]

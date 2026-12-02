@@ -122,6 +122,10 @@ pub const FRAME_TIME_MAX_WINDOW: DiagnosticPath =
 pub const FRAME_TIME_LOW_1PCT: DiagnosticPath = DiagnosticPath::const_new("frame_time/low_1pct");
 pub const FRAME_TIME_LOW_01PCT: DiagnosticPath = DiagnosticPath::const_new("frame_time/low_0_1pct");
 pub const FRAME_TIME_JITTER: DiagnosticPath = DiagnosticPath::const_new("frame_time/jitter_ms");
+/// [`PipelineDiagnosticsPlugin`]'s swapchain-acquire wait; dynamic resolution
+/// reads it as the GPU-bound signal.
+pub const PIPELINE_ACQUIRE: DiagnosticPath =
+    DiagnosticPath::const_new("render/pipeline/acquire_ms");
 pub const FRAME_TIME_STUTTER_RATE: DiagnosticPath =
     DiagnosticPath::const_new("frame_time/stutter_rate");
 

@@ -35,8 +35,14 @@ graphics:
     nature_density: 0.7
     # swaying trees, flags and lamps (Dynamic Animation)
     animate: false
-  # the 3D view renders at 75% and is upscaled; the HUD stays native
+  # the 3D view starts at 75% and is upscaled (the HUD stays native); it
+  # follows the frame time between 50% and full while the GPU is the limit
   render_scale: 0.75
+  dynamic_resolution:
+    enabled: true
+    target_fps: 30.0
+    min_scale: 0.5
+    max_scale: 1.0
   # free departed areas sooner on a 4 GB machine
   streaming:
     residency_grace_secs: 10.0
@@ -49,6 +55,12 @@ graphics:
   depth_prepass: false
   # PBR mode only; vanilla lighting draws no shadow maps at all
   shadows:
+    enabled: false
+  # plain StandardMaterial for characters and equipment: no rim term, no
+  # chrome probe or +N glow (selection highlighting is separate and stays)
+  rim:
+    enabled: false
+  sheen:
     enabled: false
   # particle caps (Effect Quality) and the sun's lens flare
   effect_quality: low
