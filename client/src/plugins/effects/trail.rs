@@ -205,16 +205,21 @@ fn rebuild_ribbon(trail: &EffectTrail, global: &GlobalTransform, mesh: &mut Mesh
 /// The ribbon's "nothing to draw" state: one degenerate triangle, not an
 /// empty buffer.
 ///
-/// Bevy 0.19's `MeshAllocator` skips allocation for a mesh whose vertex buffer
-/// is zero-sized but still copies its element data unconditionally, so the
-/// slab lookup misses and it logs `slab_allocator: Use-after-free` twice for
-/// every `Added`/`Modified` event on such a mesh (bevyengine/bevy#24874,
-/// guarded upstream by #24960 — merged after 0.19.0, so not in our release).
-/// Every trail spawn and every park/short-history clear produced exactly that
-/// mesh, which is the per-frame storm in #233. Keeping the vertex count
-/// non-zero keeps the allocator's two loops in agreement; the three vertices
-/// coincide at the local origin, so the triangle has no area and rasterizes
-/// no fragments (its vertex colours are transparent besides).
+/// Bevy's `MeshAllocator` logs on every `Added`/`Modified` event of a mesh whose
+/// vertex buffer is zero-sized. Every trail spawn and every park/short-history
+/// clear produces exactly that mesh, so an empty ribbon means a log storm (#233).
+/// Only the message changed between versions:
+///
+/// - 0.19 skipped the allocation but still copied the element data, so the slab
+///   lookup missed and logged `slab_allocator: Use-after-free` twice
+///   (bevyengine/bevy#24874).
+/// - 0.20 guards the copy too (#24960), but now warns
+///   `Mesh … contains no vertices.` in the allocation loop instead.
+///
+/// So the workaround outlived the upstream fix: a non-zero vertex count is still
+/// what keeps the allocator quiet. The three vertices coincide at the local
+/// origin, so the triangle has no area and rasterizes no fragments (its vertex
+/// colours are transparent besides).
 fn clear_ribbon(mesh: &mut Mesh) {
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; 3]);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0f32; 2]; 3]);
@@ -226,10 +231,10 @@ fn clear_ribbon(mesh: &mut Mesh) {
 mod test {
     use super::*;
 
-    /// `MeshAllocator::allocate_and_free_meshes` skips allocation when this is
-    /// 0 but copies element data unconditionally, so a zero-vertex mesh logs
-    /// `slab_allocator: Use-after-free` twice per `Added`/`Modified` event.
-    /// Trails spawn empty and re-clear on every park, which is the #233 storm.
+    /// `MeshAllocator` warns `Mesh … contains no vertices.` (Bevy 0.20; a
+    /// `slab_allocator: Use-after-free` pair in 0.19) for every
+    /// `Added`/`Modified` event of a zero-vertex mesh. Trails spawn empty and
+    /// re-clear on every park, which is the #233 storm.
     #[test]
     fn a_spawned_trail_is_not_a_zero_vertex_mesh() {
         let mesh = empty_trail_mesh();
