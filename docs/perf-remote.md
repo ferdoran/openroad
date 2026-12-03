@@ -214,7 +214,7 @@ budget is exhausted with assets still queued.
 
 ## Raw curl (what the CLI sends)
 
-Bevy 0.19 method names are dotted (`world.get_resources`,
+Bevy 0.20 method names are dotted (`world.get_resources`,
 `world.mutate_resources`) — not the pre-0.16 `bevy/*` names — and resource
 params need the *full* type path.
 
@@ -791,7 +791,7 @@ What happened under it (2026-10-07, `SCENE=world`):
 - Bevy gates its own compute features. The log reports SSAO, the atmosphere
   and OIT as "not loaded", and GPU light clustering checks the same limits in
   code before it registers (`bevy_pbr` `cluster/mod.rs`).
-- **One Bevy 0.19 bug stops the client:** `pbr_opaque_mesh_pipeline` fails
+- **One Bevy bug stops the client** (found in 0.19, still in 0.20.1): `pbr_opaque_mesh_pipeline` fails
   validation at mesh-view binding 14 (`visibility_ranges`). Without storage
   buffers the shader declares it as a 64-element uniform array (1024 bytes),
   but the bind-group layout keeps the storage path's `min_binding_size` of one
@@ -801,7 +801,7 @@ What happened under it (2026-10-07, `SCENE=world`):
 - With that one size corrected, the world scene loads and renders correctly,
   with no other validation error. The fix is not carried in the repository,
   because without the runtime WebGL paths below it makes no player's GPU
-  work. To re-apply it, vendor `bevy_pbr` 0.19.1 and wire it in with
+  work. To re-apply it, vendor `bevy_pbr` 0.20.1 and wire it in with
   `[patch.crates-io]`. Then, in its `src/render/mesh_view_bindings.rs`, give
   the `(14, buffer_layout(...))` entry a `min_binding_size` of
   `64 * Vec4::min_size()` when the binding type is `BufferBindingType::Uniform`,

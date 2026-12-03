@@ -27,14 +27,16 @@ use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::{default, AlphaMode, Material};
 use bevy::reflect::TypePath;
+use bevy::render::material_bind_groups::FallbackBuffer;
 use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::{
-    AddressMode, AsBindGroup, AsBindGroupError, BindGroupEntry, BindGroupLayout,
+    AddressMode, AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResource, BindingType,
     BufferBindingType, Face, FilterMode, MipmapFilterMode, PipelineCache, PreparedBindGroup,
     RenderPipelineDescriptor, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    SpecializedMeshPipelineError, TextureSampleType, TextureViewDimension, UnpreparedBindGroup,
+    SpecializedMeshPipelineError, TextureSampleType, TextureViewDimension,
 };
+use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::texture::GpuImage;
 use bevy::shader::ShaderRef;
 
@@ -57,7 +59,7 @@ pub(crate) const BLOCK_VERTS: usize = 17;
 pub(crate) const REGION_BLOCKS_PER_SIDE: usize = 6;
 /// `tile_map` is one 102x102 texture per region: 6 blocks of 17 vertices per axis, with each
 /// block keeping its own duplicated edge vertices so a fragment never gathers across a block
-/// boundary (see the header comment in `terrain_splat.wgsl`).
+/// boundary (see the header comment in `terrain_splat.wesl`).
 pub(crate) const TILE_MAP_SIZE: usize = REGION_BLOCKS_PER_SIDE * BLOCK_VERTS;
 
 /// Every ground tile texture in the game, indexed by the map's 10-bit tile id — the CPU-side
@@ -97,7 +99,7 @@ pub struct TerrainBlockSplatMaterial {
 
     /// Baked terrain lightmap for this group's region, decoded from the region's `.t`
     /// (JMXVMAPT, see `assets/t.rs`). Sampled at region-local UV and multiplied into the ground
-    /// albedo in `terrain_splat.wgsl`, adding SRO's static baked sun/shadow on top of the dynamic
+    /// albedo in `terrain_splat.wesl`, adding SRO's static baked sun/shadow on top of the dynamic
     /// lighting. Regions without a `.t` get a shared 1×1 white handle, making the multiply a no-op.
     pub lightmap: Handle<Image>,
 }
@@ -269,6 +271,7 @@ mod raw_pack_tests {
 /// and pinned texture views each time (bevy_pbr material.rs `prepare_asset`, the
 /// direct-path arm misses the `bind_group_allocator.free` the unprepared arm has).
 #[derive(Resource, Clone, ExtractResource)]
+#[extract_app(RenderApp)]
 pub struct TerrainAmbientRatio(pub [f32; 4]);
 
 impl Default for TerrainAmbientRatio {
@@ -303,6 +306,7 @@ pub struct TerrainAmbientRatioBuffer(pub Buffer);
 /// (see [`crate::plugins::settings::live`]); the render-debug panel and the
 /// dungeon atmosphere override cycle it live on top of that.
 #[derive(Resource, Clone, PartialEq, ExtractResource)]
+#[extract_app(RenderApp)]
 pub struct TerrainRenderParams {
     pub lightmap_flip_v: bool,
     pub lighting_mode: TerrainLightingMode,
@@ -317,7 +321,7 @@ pub struct TerrainRenderParams {
     /// Extra sun-shadow darkening on the lit ground. Always 0 now — it stood
     /// in for a vanilla-mode player shadow that vanilla no longer casts at
     /// all (vanilla fully disables the Sun's shadow maps). Kept as a no-op
-    /// GPU-layout slot rather than reworking `terrain_splat.wgsl`'s uniform
+    /// GPU-layout slot rather than reworking `terrain_splat.wesl`'s uniform
     /// layout for its removal.
     pub shadow_strength: f32,
     /// Tiling repeat factors for the five splat-scale codes `8·i`
@@ -387,7 +391,7 @@ impl TerrainRenderParams {
 pub struct TerrainRenderParamsBuffer(pub Buffer);
 
 /// Shared 1×1 white texture used as the lightmap for regions that ship no `.t` file (or whose
-/// lightmap failed to decode): white multiplies to a no-op in `terrain_splat.wgsl`, so such terrain
+/// lightmap failed to decode): white multiplies to a no-op in `terrain_splat.wesl`, so such terrain
 /// renders unmodulated. Created once at startup; every lightmap-less material clones this handle.
 #[derive(Resource)]
 pub struct TerrainLightmapFallback(pub Handle<Image>);
@@ -575,11 +579,11 @@ fn write_terrain_ambient_ratio(
 
 impl Material for TerrainBlockSplatMaterial {
     fn vertex_shader() -> ShaderRef {
-        "shaders/terrain_splat.wgsl".into()
+        "shaders/terrain_splat.wesl".into()
     }
 
     fn fragment_shader() -> ShaderRef {
-        "shaders/terrain_splat.wgsl".into()
+        "shaders/terrain_splat.wesl".into()
     }
 
     #[inline]
@@ -621,13 +625,14 @@ impl AsBindGroup for TerrainBlockSplatMaterial {
 
     // The bind group is built by hand below (shared samplers and buffers that outlive every
     // material); `CreateBindGroupDirectly` routes the framework to `as_bind_group()`.
-    fn unprepared_bind_group(
+    fn build_bind_group(
         &self,
         _layout: &BindGroupLayout,
         _render_device: &RenderDevice,
         _param: &mut <Self::Param as SystemParam>::Item<'_, '_>,
         _force_no_bindless: bool,
-    ) -> Result<UnpreparedBindGroup, AsBindGroupError> {
+        _output: &mut BindGroupBuilder,
+    ) -> Result<(), AsBindGroupError> {
         Err(AsBindGroupError::CreateBindGroupDirectly)
     }
 
@@ -636,6 +641,8 @@ impl AsBindGroup for TerrainBlockSplatMaterial {
         layout_descriptor: &BindGroupLayoutDescriptor,
         render_device: &RenderDevice,
         pipeline_cache: &PipelineCache,
+        _fallback_buffer: &FallbackBuffer,
+        _shader_buffer_assets: &RenderAssets<GpuShaderBuffer>,
         param: &mut <Self::Param as SystemParam>::Item<'_, '_>,
     ) -> Result<PreparedBindGroup, AsBindGroupError> {
         let layout = &pipeline_cache.get_bind_group_layout(layout_descriptor);

@@ -1018,7 +1018,7 @@ pub fn sample_graphs(
                 if let Some(argb) = sample_argb(&cache.diffuse, node_data, frac) {
                     let argb = dim_argb_rgb(argb, intensity);
                     if argb != visual.last_argb {
-                        tag.0 = argb;
+                        tag.value = argb;
                         visual.last_argb = argb;
                     }
                 }
@@ -1492,7 +1492,7 @@ mod tests {
         };
 
         let dt = Duration::from_secs_f64(1.0 / 60.0);
-        let mut step = |world: &mut World| {
+        let step = |world: &mut World| {
             world.resource_mut::<Time>().advance_by(dt);
             world.run_system_once(tick_effect_nodes).unwrap();
             world.run_system_once(emit_particles).unwrap();

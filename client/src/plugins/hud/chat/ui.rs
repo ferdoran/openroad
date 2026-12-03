@@ -19,7 +19,7 @@
 //! changes (capped at [`MAX_RENDERED_LINES`] rows).
 
 use bevy::input_focus::InputFocus;
-use bevy::picking::events::{Drag, DragStart, Pointer, Scroll};
+use bevy::picking::events::{PointerDrag, PointerDragStart, PointerScroll};
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::text::EditableText;
@@ -368,344 +368,316 @@ fn chat_window(
         Hovered
         Children [
             // --- header: whisper/hide buttons + tab cells -------------------
-            (
-                Node {
-                    width: percent(100),
-                    height: px(HEADER_H * s),
-                }
-                Pickable::IGNORE
-                Children [
-                    (
-                        image_button(whisper_style, wb_w, wb_h)
-                        Node { position_type: PositionType::Absolute, left: px(wb_l), top: px(wb_t) }
-                        on(|_: On<Activate>, mut state: ResMut<ChatState>| {
-                            state.whisper_panel_open = !state.whisper_panel_open;
-                        })
-                    ),
-                    (
-                        image_button(hide_style, hb_w, hb_h)
-                        Node { position_type: PositionType::Absolute, left: px(hb_l), top: px(hb_t) }
-                        on(|_: On<Activate>, mut state: ResMut<ChatState>| {
-                            state.collapsed = !state.collapsed;
-                        })
-                    ),
-                    // tab strip: five fixed 51px cells at 45..300
-                    (
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: px(TAB_X0 * s),
-                            top: px(0),
-                            width: px(TAB_W * 5.0 * s),
-                            height: px(TAB_H * s),
-                            flex_direction: FlexDirection::Row,
-                        }
-                        Pickable::IGNORE
-                        Children [
-                            (tab_cell(asset_server, fonts, ChatTab::All)),
-                            (tab_cell(asset_server, fonts, ChatTab::Party)),
-                            (tab_cell(asset_server, fonts, ChatTab::Guild)),
-                            (tab_cell(asset_server, fonts, ChatTab::Alliance)),
-                            (tab_cell(asset_server, fonts, ChatTab::Academy)),
-                        ]
-                    ),
-                ]
-            ),
-            // --- body: frame bg, message list, scrollbar --------------------
-            (
-                ChatBody
-                Node {
-                    width: percent(100),
-                    height: px((LIST_H_SMALL + 13.0) * s),
-                }
-                Pickable::IGNORE
-                Children [
-                    (
-                        ImageNode { image: {bg_up}, image_mode: NodeImageMode::Stretch, rect: {Some(bg_up_crop)} }
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: px(BG_X * s), top: px(0),
-                            width: px(BG_W * s), height: px(BG_CAP_H * s),
-                        }
-                        Pickable::IGNORE
-                    ),
-                    (
-                        ImageNode { image: {bg_mid}, image_mode: NodeImageMode::Stretch, rect: {Some(bg_mid_crop)} }
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: px(BG_X * s), top: px(BG_CAP_H * s), bottom: px(BG_CAP_H * s),
-                            width: px(BG_W * s),
-                        }
-                        Pickable::IGNORE
-                    ),
-                    (
-                        ImageNode { image: {bg_down}, image_mode: NodeImageMode::Stretch, rect: {Some(bg_down_crop)} }
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: px(BG_X * s), bottom: px(0),
-                            width: px(BG_W * s), height: px(BG_CAP_H * s),
-                        }
-                        Pickable::IGNORE
-                    ),
-                    // the scrollable list; wheel-scrolling handled by an observer
-                    (
-                        ChatMessageList
-                        Hovered
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: px(LIST_X * s), top: px(LIST_TOP * s), bottom: px(LIST_BOTTOM * s),
-                            width: px(LIST_W * s),
-                            flex_direction: FlexDirection::Column,
-                            overflow: {Overflow::scroll_y()},
-                        }
-                        ScrollPosition(Vec2::ZERO)
-                        on(|scroll: On<Pointer<Scroll>>,
-                            mut list: Query<(&mut ScrollPosition, &ComputedNode), With<ChatMessageList>>,
-                            mut state: ResMut<ChatState>| {
-                            let Ok((mut pos, computed)) = list.single_mut() else { return };
-                            let current = computed.scroll_position.y * computed.inverse_scale_factor;
-                            scroll_list_to(&mut pos, computed, &mut state, current - scroll.event.y * WHEEL_STEP);
-                        })
-                    ),
-                    // scrollbar spanning the body's full height:
-                    // up arrow / track+thumb / down arrow
-                    (
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: px(0), top: px(0), bottom: px(0),
-                            width: px(GUTTER_W * s),
-                            flex_direction: FlexDirection::Column,
-                        }
-                        Pickable::IGNORE
-                        Children [
-                            (
-                                ChatScrollArrow { up: true }
-                                Button
-                                Hovered
-                                ImageNode { image: {up_img}, image_mode: NodeImageMode::Stretch }
-                                ImageButtonStyle {
-                                    normal: {up_art.normal},
-                                    hover: {up_art.hover},
-                                    press: {up_art.press},
-                                    disable: {up_art.disable},
-                                }
-                                Node {
-                                    width: px(GUTTER_W * s),
-                                    height: px(GUTTER_W * s),
-                                }
-                                on(|_: On<Activate>,
-                                    mut list: Query<(&mut ScrollPosition, &ComputedNode), With<ChatMessageList>>,
-                                    mut state: ResMut<ChatState>| {
-                                    scroll_list_by(&mut list, &mut state, -ARROW_STEP);
-                                })
-                            ),
-                            // No track art: a CIFVerticalScroll is only a
-                            // thumb + two arrows (ifverticalscroll.txt), so
-                            // the chat backdrop shows through behind the thumb.
-                            (
-                                ChatScrollTrack
-                                Node {
-                                    width: px(GUTTER_W * s),
-                                    flex_grow: 1.0,
-                                }
-                                Pickable::IGNORE
-                                Children [
-                                    (
-                                        ChatScrollThumb
-                                        // Button + Hovered + ImageButtonStyle feed
-                                        // update_image_button_visuals for the
-                                        // hover/press art (the widget button's
-                                        // Activate is simply unused here)
-                                        Button
-                                        Hovered
-                                        ImageNode { image: {thumb_img}, image_mode: NodeImageMode::Stretch }
-                                        ImageButtonStyle {
-                                            normal: {thumb_style.normal},
-                                            hover: {thumb_style.hover},
-                                            press: {thumb_style.press},
-                                        }
-                                        Node {
-                                            position_type: PositionType::Absolute,
-                                            left: px(0), top: px(0),
-                                            width: px(GUTTER_W * hud_scale()),
-                                            height: px(GUTTER_W * hud_scale()),
-                                        }
-                                        on(|drag: On<Pointer<DragStart>>,
-                                            mut commands: Commands,
-                                            list: Query<&ComputedNode, With<ChatMessageList>>| {
-                                            let Ok(computed) = list.single() else { return };
-                                            let current = computed.scroll_position.y * computed.inverse_scale_factor;
-                                            commands.entity(drag.entity).insert(ChatThumbDrag(current));
-                                        })
-                                        on(|drag: On<Pointer<Drag>>,
-                                            starts: Query<&ChatThumbDrag>,
-                                            track: Query<&ComputedNode, With<ChatScrollTrack>>,
-                                            mut list: Query<(&mut ScrollPosition, &ComputedNode), With<ChatMessageList>>,
-                                            mut state: ResMut<ChatState>| {
-                                            let Ok(ChatThumbDrag(start)) = starts.get(drag.entity) else { return };
-                                            let Ok(track) = track.single() else { return };
-                                            let Ok((mut pos, computed)) = list.single_mut() else { return };
-                                            let track_h = track.size.y * track.inverse_scale_factor;
-                                            if track_h <= 0.0 { return }
-                                            let content_h = computed.content_size.y * computed.inverse_scale_factor;
-                                            // thumb px -> scroll px: linear with ratio content/track
-                                            let delta = drag.event.distance.y * content_h / track_h;
-                                            scroll_list_to(&mut pos, computed, &mut state, start + delta);
-                                        })
-                                    ),
-                                ]
-                            ),
-                            (
-                                ChatScrollArrow { up: false }
-                                Button
-                                Hovered
-                                ImageNode { image: {down_img}, image_mode: NodeImageMode::Stretch }
-                                ImageButtonStyle {
-                                    normal: {down_art.normal},
-                                    hover: {down_art.hover},
-                                    press: {down_art.press},
-                                    disable: {down_art.disable},
-                                }
-                                Node {
-                                    width: px(GUTTER_W * s),
-                                    height: px(GUTTER_W * s),
-                                }
-                                on(|_: On<Activate>,
-                                    mut list: Query<(&mut ScrollPosition, &ComputedNode), With<ChatMessageList>>,
-                                    mut state: ResMut<ChatState>| {
-                                    scroll_list_by(&mut list, &mut state, ARROW_STEP);
-                                })
-                            ),
-                        ]
-                    ),
-                ]
-            ),
-            // --- bottom row: zoom button + input ----------------------------
-            (
-                ChatBottomRow
-                Node {
-                    width: percent(100),
-                    height: px(BOTTOM_H * s),
-                    margin: {UiRect::top(Val::Px(BOTTOM_GAP * hud_scale()))},
-                }
-                Pickable::IGNORE
-                Children [
-                    (
-                        image_button(zoom_style, zb_w, zb_h)
-                        Node { position_type: PositionType::Absolute, left: px(zb_l), top: px(zb_t) }
-                        on(|_: On<Activate>, mut state: ResMut<ChatState>| {
-                            state.expanded = !state.expanded;
-                        })
-                    ),
-                    // GDR_CHAT_STA_PENALTY — outside the window to the right,
-                    // hidden until the server restricts chat (0x302D)
-                    (
-                        ChatPenaltyLabel
-                        label("", penalty_font, TAB_FONT_SIZE * hud_scale())
-                        TextColor(PENALTY_COLOR)
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: px(pen_l), top: px(pen_t),
-                            width: px(pen_w), height: px(pen_h),
-                            display: Display::None,
-                        }
-                        Pickable::IGNORE
-                    ),
-                    // GDR_CHAT_MODE_BTN + its CreateChatMode dropdown body
-                    (
-                        ChatModeButton
-                        image_button(mode_style, mb_w, mb_h)
-                        Node { position_type: PositionType::Absolute, left: px(mb_l), top: px(mb_t) }
-                        on(|_: On<Activate>, mut state: ResMut<ChatState>| {
-                            state.mode_open = !state.mode_open;
-                        })
-                    ),
-                    (
-                        ChatModePopup
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: px(mb_l), top: px(mode_popup_top),
-                            width: px(MODE_W * s),
-                            height: px(mode_popup_h),
-                            flex_direction: FlexDirection::Column,
-                            display: Display::None,
-                        }
-                        GlobalZIndex(51)
-                        Children [
-                            (
-                                ImageNode { image: {mode_bg_up}, image_mode: NodeImageMode::Stretch, rect: {Some(mode_up_crop)} }
-                                Node { width: percent(100), height: px(MODE_CAP_H * s) }
-                                Pickable::IGNORE
-                            ),
-                            (
-                                ImageNode { image: {mode_bg_mid}, image_mode: NodeImageMode::Stretch, rect: {Some(mode_mid_crop)} }
-                                Node {
-                                    width: percent(100),
-                                    height: px(MODE_ROW_H * 5.0 * s),
-                                    flex_direction: FlexDirection::Column,
-                                }
-                                Children [
-                                    (mode_row(fonts, ui_strings, ChatTab::All)),
-                                    (mode_row(fonts, ui_strings, ChatTab::Party)),
-                                    (mode_row(fonts, ui_strings, ChatTab::Guild)),
-                                    (mode_row(fonts, ui_strings, ChatTab::Alliance)),
-                                    (mode_row(fonts, ui_strings, ChatTab::Academy)),
-                                ]
-                            ),
-                            (
-                                ImageNode { image: {mode_bg_down}, image_mode: NodeImageMode::Stretch, rect: {Some(mode_down_crop)} }
-                                Node { width: percent(100), height: px(MODE_CAP_H * s) }
-                                Pickable::IGNORE
-                            ),
-                        ]
-                    ),
-                    (
-                        ChatInputRow
-                        ImageNode { image: {atlas_input}, image_mode: NodeImageMode::Stretch, rect: {Some(input_crop)} }
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: px(ir_l), top: px(ir_t),
-                            width: px(ir_w), height: px(ir_h),
-                            padding: {UiRect::horizontal(Val::Px(6.0 * hud_scale()))},
-                        }
-                        Children [
-                            (
-                                text_input(input_font, 0)
-                                ChatInputBox
-                            ),
-                        ]
-                    ),
-                ]
-            ),
-            // --- whisper-partner panel (floats above the tab bar) -----------
-            (
-                ChatWhisperPanel
-                ImageNode { image: {atlas_whisper}, image_mode: NodeImageMode::Stretch, rect: {Some(whisper_crop)} }
+            Node {
+                width: percent(100),
+                height: px(HEADER_H * s),
+            }
+            Pickable::IGNORE
+            Children [
+                @image_button(whisper_style, wb_w, wb_h)
+                Node { position_type: PositionType::Absolute, left: px(wb_l), top: px(wb_t) }
+                on(|_: On<Activate>, mut state: ResMut<ChatState>| {
+                    state.whisper_panel_open = !state.whisper_panel_open;
+                })
+                --
+                @image_button(hide_style, hb_w, hb_h)
+                Node { position_type: PositionType::Absolute, left: px(hb_l), top: px(hb_t) }
+                on(|_: On<Activate>, mut state: ResMut<ChatState>| {
+                    state.collapsed = !state.collapsed;
+                })
+                --
+                // tab strip: five fixed 51px cells at 45..300
                 Node {
                     position_type: PositionType::Absolute,
-                    left: px(wp_l), top: px(wp_t),
-                    width: px(wp_w), height: px(wp_h),
-                    display: Display::None,
+                    left: px(TAB_X0 * s),
+                    top: px(0),
+                    width: px(TAB_W * 5.0 * s),
+                    height: px(TAB_H * s),
+                    flex_direction: FlexDirection::Row,
+                }
+                Pickable::IGNORE
+                Children [
+                    @tab_cell(asset_server, fonts, ChatTab::All)
+                    --
+                    @tab_cell(asset_server, fonts, ChatTab::Party)
+                    --
+                    @tab_cell(asset_server, fonts, ChatTab::Guild)
+                    --
+                    @tab_cell(asset_server, fonts, ChatTab::Alliance)
+                    --
+                    @tab_cell(asset_server, fonts, ChatTab::Academy)
+                ]
+            ]
+            --
+            // --- body: frame bg, message list, scrollbar --------------------
+            ChatBody
+            Node {
+                width: percent(100),
+                height: px((LIST_H_SMALL + 13.0) * s),
+            }
+            Pickable::IGNORE
+            Children [
+                ImageNode { image: {bg_up}, image_mode: NodeImageMode::Stretch, rect: {Some(bg_up_crop)} }
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(BG_X * s), top: px(0),
+                    width: px(BG_W * s), height: px(BG_CAP_H * s),
+                }
+                Pickable::IGNORE
+                --
+                ImageNode { image: {bg_mid}, image_mode: NodeImageMode::Stretch, rect: {Some(bg_mid_crop)} }
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(BG_X * s), top: px(BG_CAP_H * s), bottom: px(BG_CAP_H * s),
+                    width: px(BG_W * s),
+                }
+                Pickable::IGNORE
+                --
+                ImageNode { image: {bg_down}, image_mode: NodeImageMode::Stretch, rect: {Some(bg_down_crop)} }
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(BG_X * s), bottom: px(0),
+                    width: px(BG_W * s), height: px(BG_CAP_H * s),
+                }
+                Pickable::IGNORE
+                --
+                // the scrollable list; wheel-scrolling handled by an observer
+                ChatMessageList
+                Hovered
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(LIST_X * s), top: px(LIST_TOP * s), bottom: px(LIST_BOTTOM * s),
+                    width: px(LIST_W * s),
                     flex_direction: FlexDirection::Column,
-                    padding: {UiRect::axes(Val::Px(10.0 * hud_scale()), Val::Px(8.0 * hud_scale()))},
+                    overflow: {Overflow::scroll_y()},
+                }
+                ScrollPosition(Vec2::ZERO)
+                on(|scroll: On<PointerScroll>,
+                    mut list: Query<(&mut ScrollPosition, &ComputedNode), With<ChatMessageList>>,
+                    mut state: ResMut<ChatState>| {
+                    let Ok((mut pos, computed)) = list.single_mut() else { return };
+                    let current = computed.scroll_position.y * computed.inverse_scale_factor;
+                    scroll_list_to(&mut pos, computed, &mut state, current - scroll.y * WHEEL_STEP);
+                })
+                --
+                // scrollbar spanning the body's full height:
+                // up arrow / track+thumb / down arrow
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(0), top: px(0), bottom: px(0),
+                    width: px(GUTTER_W * s),
+                    flex_direction: FlexDirection::Column,
+                }
+                Pickable::IGNORE
+                Children [
+                    ChatScrollArrow { up: true }
+                    Button
+                    Hovered
+                    ImageNode { image: {up_img}, image_mode: NodeImageMode::Stretch }
+                    ImageButtonStyle {
+                        normal: {up_art.normal},
+                        hover: {up_art.hover},
+                        press: {up_art.press},
+                        disable: {up_art.disable},
+                    }
+                    Node {
+                        width: px(GUTTER_W * s),
+                        height: px(GUTTER_W * s),
+                    }
+                    on(|_: On<Activate>,
+                        mut list: Query<(&mut ScrollPosition, &ComputedNode), With<ChatMessageList>>,
+                        mut state: ResMut<ChatState>| {
+                        scroll_list_by(&mut list, &mut state, -ARROW_STEP);
+                    })
+                    --
+                    // No track art: a CIFVerticalScroll is only a
+                    // thumb + two arrows (ifverticalscroll.txt), so
+                    // the chat backdrop shows through behind the thumb.
+                    ChatScrollTrack
+                    Node {
+                        width: px(GUTTER_W * s),
+                        flex_grow: 1.0,
+                    }
+                    Pickable::IGNORE
+                    Children [
+                        ChatScrollThumb
+                        // Button + Hovered + ImageButtonStyle feed
+                        // update_image_button_visuals for the
+                        // hover/press art (the widget button's
+                        // Activate is simply unused here)
+                        Button
+                        Hovered
+                        ImageNode { image: {thumb_img}, image_mode: NodeImageMode::Stretch }
+                        ImageButtonStyle {
+                            normal: {thumb_style.normal},
+                            hover: {thumb_style.hover},
+                            press: {thumb_style.press},
+                        }
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: px(0), top: px(0),
+                            width: px(GUTTER_W * hud_scale()),
+                            height: px(GUTTER_W * hud_scale()),
+                        }
+                        on(|drag: On<PointerDragStart>,
+                            mut commands: Commands,
+                            list: Query<&ComputedNode, With<ChatMessageList>>| {
+                            let Ok(computed) = list.single() else { return };
+                            let current = computed.scroll_position.y * computed.inverse_scale_factor;
+                            commands.entity(drag.entity).insert(ChatThumbDrag(current));
+                        })
+                        on(|drag: On<PointerDrag>,
+                            starts: Query<&ChatThumbDrag>,
+                            track: Query<&ComputedNode, With<ChatScrollTrack>>,
+                            mut list: Query<(&mut ScrollPosition, &ComputedNode), With<ChatMessageList>>,
+                            mut state: ResMut<ChatState>| {
+                            let Ok(ChatThumbDrag(start)) = starts.get(drag.entity) else { return };
+                            let Ok(track) = track.single() else { return };
+                            let Ok((mut pos, computed)) = list.single_mut() else { return };
+                            let track_h = track.size.y * track.inverse_scale_factor;
+                            if track_h <= 0.0 { return }
+                            let content_h = computed.content_size.y * computed.inverse_scale_factor;
+                            // thumb px -> scroll px: linear with ratio content/track
+                            let delta = drag.distance.y * content_h / track_h;
+                            scroll_list_to(&mut pos, computed, &mut state, start + delta);
+                        })
+                    ]
+                    --
+                    ChatScrollArrow { up: false }
+                    Button
+                    Hovered
+                    ImageNode { image: {down_img}, image_mode: NodeImageMode::Stretch }
+                    ImageButtonStyle {
+                        normal: {down_art.normal},
+                        hover: {down_art.hover},
+                        press: {down_art.press},
+                        disable: {down_art.disable},
+                    }
+                    Node {
+                        width: px(GUTTER_W * s),
+                        height: px(GUTTER_W * s),
+                    }
+                    on(|_: On<Activate>,
+                        mut list: Query<(&mut ScrollPosition, &ComputedNode), With<ChatMessageList>>,
+                        mut state: ResMut<ChatState>| {
+                        scroll_list_by(&mut list, &mut state, ARROW_STEP);
+                    })
+                ]
+            ]
+            --
+            // --- bottom row: zoom button + input ----------------------------
+            ChatBottomRow
+            Node {
+                width: percent(100),
+                height: px(BOTTOM_H * s),
+                margin: {UiRect::top(Val::Px(BOTTOM_GAP * hud_scale()))},
+            }
+            Pickable::IGNORE
+            Children [
+                @image_button(zoom_style, zb_w, zb_h)
+                Node { position_type: PositionType::Absolute, left: px(zb_l), top: px(zb_t) }
+                on(|_: On<Activate>, mut state: ResMut<ChatState>| {
+                    state.expanded = !state.expanded;
+                })
+                --
+                // GDR_CHAT_STA_PENALTY — outside the window to the right,
+                // hidden until the server restricts chat (0x302D)
+                ChatPenaltyLabel
+                @label("", penalty_font, TAB_FONT_SIZE * hud_scale())
+                TextColor(PENALTY_COLOR)
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(pen_l), top: px(pen_t),
+                    width: px(pen_w), height: px(pen_h),
+                    display: Display::None,
+                }
+                Pickable::IGNORE
+                --
+                // GDR_CHAT_MODE_BTN + its CreateChatMode dropdown body
+                ChatModeButton
+                @image_button(mode_style, mb_w, mb_h)
+                Node { position_type: PositionType::Absolute, left: px(mb_l), top: px(mb_t) }
+                on(|_: On<Activate>, mut state: ResMut<ChatState>| {
+                    state.mode_open = !state.mode_open;
+                })
+                --
+                ChatModePopup
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(mb_l), top: px(mode_popup_top),
+                    width: px(MODE_W * s),
+                    height: px(mode_popup_h),
+                    flex_direction: FlexDirection::Column,
+                    display: Display::None,
+                }
+                GlobalZIndex(51)
+                Children [
+                    ImageNode { image: {mode_bg_up}, image_mode: NodeImageMode::Stretch, rect: {Some(mode_up_crop)} }
+                    Node { width: percent(100), height: px(MODE_CAP_H * s) }
+                    Pickable::IGNORE
+                    --
+                    ImageNode { image: {mode_bg_mid}, image_mode: NodeImageMode::Stretch, rect: {Some(mode_mid_crop)} }
+                    Node {
+                        width: percent(100),
+                        height: px(MODE_ROW_H * 5.0 * s),
+                        flex_direction: FlexDirection::Column,
+                    }
+                    Children [
+                        @mode_row(fonts, ui_strings, ChatTab::All)
+                        --
+                        @mode_row(fonts, ui_strings, ChatTab::Party)
+                        --
+                        @mode_row(fonts, ui_strings, ChatTab::Guild)
+                        --
+                        @mode_row(fonts, ui_strings, ChatTab::Alliance)
+                        --
+                        @mode_row(fonts, ui_strings, ChatTab::Academy)
+                    ]
+                    --
+                    ImageNode { image: {mode_bg_down}, image_mode: NodeImageMode::Stretch, rect: {Some(mode_down_crop)} }
+                    Node { width: percent(100), height: px(MODE_CAP_H * s) }
+                    Pickable::IGNORE
+                ]
+                --
+                ChatInputRow
+                ImageNode { image: {atlas_input}, image_mode: NodeImageMode::Stretch, rect: {Some(input_crop)} }
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: px(ir_l), top: px(ir_t),
+                    width: px(ir_w), height: px(ir_h),
+                    padding: {UiRect::horizontal(Val::Px(6.0 * hud_scale()))},
                 }
                 Children [
-                    (
-                        label(&whisper_title, whisper_title_font, TAB_FONT_SIZE * hud_scale())
-                        TextColor(Color::WHITE)
-                        Node { height: px(14.0 * hud_scale()) }
-                    ),
-                    (
-                        ChatWhisperEntries
-                        Node {
-                            width: percent(100),
-                            flex_grow: 1.0,
-                            flex_direction: FlexDirection::Column,
-                            overflow: {Overflow::clip()},
-                        }
-                        Pickable::IGNORE
-                    ),
+                    @text_input(input_font, 0)
+                    ChatInputBox
                 ]
-            ),
+            ]
+            --
+            // --- whisper-partner panel (floats above the tab bar) -----------
+            ChatWhisperPanel
+            ImageNode { image: {atlas_whisper}, image_mode: NodeImageMode::Stretch, rect: {Some(whisper_crop)} }
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(wp_l), top: px(wp_t),
+                width: px(wp_w), height: px(wp_h),
+                display: Display::None,
+                flex_direction: FlexDirection::Column,
+                padding: {UiRect::axes(Val::Px(10.0 * hud_scale()), Val::Px(8.0 * hud_scale()))},
+            }
+            Children [
+                @label(&whisper_title, whisper_title_font, TAB_FONT_SIZE * hud_scale())
+                TextColor(Color::WHITE)
+                Node { height: px(14.0 * hud_scale()) }
+                --
+                ChatWhisperEntries
+                Node {
+                    width: percent(100),
+                    flex_grow: 1.0,
+                    flex_direction: FlexDirection::Column,
+                    overflow: {Overflow::clip()},
+                }
+                Pickable::IGNORE
+            ]
         ]
     }
 }
@@ -747,25 +719,22 @@ fn tab_cell(asset_server: &AssetServer, fonts: &FontAssets, tab: ChatTab) -> imp
             }
         })
         Children [
-            (
-                ChatTabLamp { tab: {tab} }
-                ImageNode {
-                    image: {lamp},
-                    image_mode: NodeImageMode::Stretch,
-                }
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: px(LAMP_OFFSET.0 * hud_scale()),
-                    top: px(LAMP_OFFSET.1 * hud_scale()),
-                    width: px(LAMP_SIZE.0 * hud_scale()),
-                    height: px(LAMP_SIZE.1 * hud_scale()),
-                }
-                Pickable::IGNORE
-            ),
-            (
-                ChatTabLabel { tab: {tab} }
-                label(text, font, TAB_FONT_SIZE * hud_scale())
-            ),
+            ChatTabLamp { tab: {tab} }
+            ImageNode {
+                image: {lamp},
+                image_mode: NodeImageMode::Stretch,
+            }
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(LAMP_OFFSET.0 * hud_scale()),
+                top: px(LAMP_OFFSET.1 * hud_scale()),
+                width: px(LAMP_SIZE.0 * hud_scale()),
+                height: px(LAMP_SIZE.1 * hud_scale()),
+            }
+            Pickable::IGNORE
+            --
+            ChatTabLabel { tab: {tab} }
+            @label(text, font, TAB_FONT_SIZE * hud_scale())
         ]
     }
 }
@@ -811,10 +780,8 @@ fn mode_row(fonts: &FontAssets, ui_strings: &ClientUiStrings, tab: ChatTab) -> i
             state.mode_open = false;
         })
         Children [
-            (
-                ChatModeRowLabel { tab: {tab} }
-                label(&text, font, TAB_FONT_SIZE * hud_scale())
-            ),
+            ChatModeRowLabel { tab: {tab} }
+            @label(&text, font, TAB_FONT_SIZE * hud_scale())
         ]
     }
 }
