@@ -3,11 +3,11 @@
 //! Explicitly ignored in ordinary CI: run on each supported graphics backend.
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::{RenderTarget, ScalingMode};
-use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::image::{ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+use bevy::render::view::Tonemapping;
 use bevy::window::ExitCondition;
 use bevy::winit::WinitPlugin;
 use client::assets::bmt::sheen::{

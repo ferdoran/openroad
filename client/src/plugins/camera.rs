@@ -223,6 +223,12 @@ fn setup_ui_camera(mut commands: Commands, config: Res<ClientConfig>) {
                 ..default()
             },
             RenderLayers::from_layers(&CameraLayers::get_2d_layers()),
+            // Bevy 0.20 defaults `Camera2d` to `Tonemapping::Linear`, which counts as
+            // enabled: it would add a second tonemapping pass over the 3d camera's
+            // already-tonemapped frame, which shares this target. The UI wants its
+            // sRGB colours written through untouched, which is 0.19's default and
+            // 0.20's `None`.
+            bevy::render::view::Tonemapping::None,
         ))
         .id();
 
@@ -333,14 +339,14 @@ pub fn spawn_player_camera(
     // spawn camera
     // TODO: ThirdPersonCamera removed - no Bevy 0.16 compatible version; re-add when available
     // DepthPrepass feeds the high-quality water's screen-space reflection raymarch (see
-    // water_hq.wgsl). MSAA stays at the Bevy default (Sample4): forcing it off breaks
+    // water_hq.wesl). MSAA stays at the Bevy default (Sample4): forcing it off breaks
     // this project's main view render entirely (terrain/objects vanish, only the skybox
     // draws — verified by bisecting DepthPrepass vs Msaa::Off independently), and a
     // Sample2 experiment (2026-07-15, to remove the redundancy with the Fxaa post pass)
     // coincided with broken rendering + egui artifacts — reverted pending isolation.
     // The raymarcher's depth read compiles fine against a multisampled prepass texture
     // in this material-shader context (see the comment on `DEPTH_PREPASS` in
-    // water_hq.wgsl).
+    // water_hq.wesl).
     // Bloom (and the `Hdr` marker it requires) is layered on top of that Sample4 +
     // DepthPrepass combination; it changes the main texture's *format*, not its
     // sample count, so the caveat above is unaffected. See `attach_bloom`.
@@ -950,11 +956,13 @@ fn main_view_render_settings(
     config: &ClientConfig,
 ) -> (
     bevy::light::ShadowFilteringMethod,
-    bevy::core_pipeline::tonemapping::Tonemapping,
+    bevy::render::view::Tonemapping,
+    bevy::render::view::DebandDither,
 ) {
     (
         config.graphics.shadows.filtering.to_method(),
         config.graphics.tonemapping.to_tonemapping(),
+        config.graphics.tonemapping.to_deband_dither(),
     )
 }
 
