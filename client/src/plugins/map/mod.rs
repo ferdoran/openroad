@@ -1,6 +1,7 @@
 use std::f32::consts::PI;
 use std::time::Duration;
 
+use bevy::asset::RenderAssetUsages;
 use bevy::image::ImageLoaderSettings;
 use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap};
 use bevy::prelude::*;
@@ -301,6 +302,9 @@ pub fn generate_water_normal_mips(
         };
         image.texture_descriptor.mip_level_count = levels;
         image.data = Some(data);
+        // The CPU copy was only kept for this one-off mip build; nothing reads
+        // it again, so let the upload move the chain to the GPU and drop it.
+        image.asset_usage = RenderAssetUsages::RENDER_WORLD;
     }
     commands.remove_resource::<WaterNormalMapImage>();
 }

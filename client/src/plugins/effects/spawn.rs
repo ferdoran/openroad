@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use bevy::animation::graph::AnimationNodeIndex;
 use bevy::animation::AnimationPlayer;
-use bevy::asset::{AssetId, AssetServer, Assets, Handle};
+use bevy::asset::{AssetId, AssetServer, Assets, Handle, RenderAssetUsages};
 use bevy::ecs::hierarchy::ChildOf;
 use bevy::ecs::system::SystemParam;
 use bevy::image::Image;
@@ -437,8 +437,12 @@ fn resolve_render_mesh(
     }
     let bms = assets.bms_assets.get(bms_handle)?;
     // Never skinned: effect nodes spawn plain `Mesh3d` entities, so the mesh
-    // must not carry joint attributes (see `JMXVBMS::to_mesh`).
-    let mesh = assets.meshes.add(bms.to_mesh(false, false));
+    // must not carry joint attributes (see `JMXVBMS::to_mesh`). RENDER_WORLD
+    // only: nothing on the CPU reads effect geometry (they are
+    // `NotShadowCaster`, so nameplate occlusion skips them too).
+    let mesh = assets
+        .meshes
+        .add(bms.to_mesh(false, false, RenderAssetUsages::RENDER_WORLD));
     assets.mesh_cache.0.insert(bms_handle.id(), mesh.id());
     Some(mesh)
 }

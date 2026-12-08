@@ -169,7 +169,7 @@ impl Plugin for IntroV2ScenePlugin {
                 Update,
                 (
                     character_select::on_char_selection_action_response,
-                    character_select::tag_pickable_meshes,
+                    character_select::maintain_preview_hit_proxies,
                     character_select::update_hover_highlight.run_if(not(resource_exists::<
                         character_select::SelectedCharacterV2,
                     >)),

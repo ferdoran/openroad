@@ -9,7 +9,7 @@ use crate::plugins::map::objects::{
     SroAnimationClips, SroBindPoses, SroMaterialVariants, SroMeshes, VariantSources,
 };
 use crate::plugins::map::view_range::{PartLod, ViewRange};
-use bevy::asset::{AssetPath, AssetServer, Assets};
+use bevy::asset::{AssetPath, AssetServer, Assets, RenderAssetUsages};
 use bevy::camera::visibility::VisibilityRange;
 use bevy::ecs::hierarchy::{ChildOf, ChildSpawner};
 use bevy::ecs::system::Command;
@@ -934,7 +934,21 @@ impl SpawnResource {
                     .get(&mesh_key)
                     .and_then(|id| meshes.get_strong_handle(*id));
                 let mesh_handle = cached_mesh.unwrap_or_else(|| {
-                    let handle = meshes.add(mesh.to_mesh(reverse_winding, skinned));
+                    // Skinned parts (characters, monsters, worn equipment) are
+                    // never raycast against their triangles: clicks go through
+                    // the hidden hit-proxy cubes (entity_select, and the
+                    // character-select previews), and nameplate occlusion skips
+                    // `SkinnedMesh`. So they drop their CPU copy. Unskinned
+                    // parts keep it — static map objects are the occluders
+                    // nameplate line-of-sight raycasts against. The usage is a
+                    // pure function of `skinned`, which is already in the cache
+                    // key, so a cached mesh always has the usage it needs.
+                    let usage = if skinned {
+                        RenderAssetUsages::RENDER_WORLD
+                    } else {
+                        RenderAssetUsages::default()
+                    };
+                    let handle = meshes.add(mesh.to_mesh(reverse_winding, skinned, usage));
                     mesh_cache.0.insert(mesh_key, handle.id());
                     handle
                 });

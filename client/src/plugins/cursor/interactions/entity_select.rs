@@ -207,10 +207,10 @@ pub(crate) struct HitProxyVolume;
 
 /// Padding factor on the merged model AABB — vanilla's click cylinders are
 /// noticeably generous.
-const HIT_PROXY_PADDING: f32 = 1.15;
+pub(crate) const HIT_PROXY_PADDING: f32 = 1.15;
 /// Minimum proxy extent per axis for characters (players/NPCs/monsters), so a
 /// bind-pose silhouette or a thin model stays comfortably clickable.
-const HIT_PROXY_MIN_EXTENT: f32 = 8.0;
+pub(crate) const HIT_PROXY_MIN_EXTENT: f32 = 8.0;
 /// Minimum proxy extent for ground items — a small drop (coin pile) has a real,
 /// small mesh AABB, so the box should hug it rather than balloon to the
 /// character floor. Just a small floor so a flat pile keeps some height.
@@ -269,38 +269,7 @@ fn maintain_hit_proxies(
         let Ok((root_gt, kind, proxy)) = roots.get(root) else {
             continue;
         };
-        // Merge every streamed-in mesh AABB into root-local space, counting the
-        // contributors as we go. The proxy's own AABB is excluded so it can't
-        // feed back into its bounds.
-        let to_local = root_gt.affine().inverse();
-        let mut sources = 0usize;
-        let mut min = Vec3::MAX;
-        let mut max = Vec3::MIN;
-        for child in children.iter_descendants(root) {
-            if volumes.contains(child) {
-                continue;
-            }
-            let Ok((aabb, gt)) = aabbs.get(child) else {
-                continue;
-            };
-            sources += 1;
-            let center = Vec3::from(aabb.center);
-            let half = Vec3::from(aabb.half_extents);
-            for corner in [
-                Vec3::new(-1.0, -1.0, -1.0),
-                Vec3::new(-1.0, -1.0, 1.0),
-                Vec3::new(-1.0, 1.0, -1.0),
-                Vec3::new(-1.0, 1.0, 1.0),
-                Vec3::new(1.0, -1.0, -1.0),
-                Vec3::new(1.0, -1.0, 1.0),
-                Vec3::new(1.0, 1.0, -1.0),
-                Vec3::new(1.0, 1.0, 1.0),
-            ] {
-                let local = to_local.transform_point3(gt.transform_point(center + corner * half));
-                min = min.min(local);
-                max = max.max(local);
-            }
-        }
+        let (sources, min, max) = merged_subtree_bounds(root, root_gt, &children, &volumes, &aabbs);
         // Nothing has streamed in yet (meshless interactables keep their own
         // manually attached volume), or the bounds are already current.
         if sources == 0 || proxy.is_some_and(|p| p.sources == sources) {
@@ -331,6 +300,49 @@ fn maintain_hit_proxies(
             ));
         });
     }
+}
+
+/// Merge every streamed-in mesh AABB below `root` into root-local space,
+/// returning how many contributed and the merged min/max corners. Hit-proxy
+/// volumes are excluded so a proxy can't feed back into its own bounds.
+/// Shared by the world's click proxies and the character-select previews.
+pub(crate) fn merged_subtree_bounds(
+    root: Entity,
+    root_gt: &GlobalTransform,
+    children: &Query<&Children>,
+    volumes: &Query<(), With<HitProxyVolume>>,
+    aabbs: &Query<(&Aabb, &GlobalTransform)>,
+) -> (usize, Vec3, Vec3) {
+    let to_local = root_gt.affine().inverse();
+    let mut sources = 0usize;
+    let mut min = Vec3::MAX;
+    let mut max = Vec3::MIN;
+    for child in children.iter_descendants(root) {
+        if volumes.contains(child) {
+            continue;
+        }
+        let Ok((aabb, gt)) = aabbs.get(child) else {
+            continue;
+        };
+        sources += 1;
+        let center = Vec3::from(aabb.center);
+        let half = Vec3::from(aabb.half_extents);
+        for corner in [
+            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::new(-1.0, -1.0, 1.0),
+            Vec3::new(-1.0, 1.0, -1.0),
+            Vec3::new(-1.0, 1.0, 1.0),
+            Vec3::new(1.0, -1.0, -1.0),
+            Vec3::new(1.0, -1.0, 1.0),
+            Vec3::new(1.0, 1.0, -1.0),
+            Vec3::new(1.0, 1.0, 1.0),
+        ] {
+            let local = to_local.transform_point3(gt.transform_point(center + corner * half));
+            min = min.min(local);
+            max = max.max(local);
+        }
+    }
+    (sources, min, max)
 }
 
 /// A corpse is scenery: the moment an entity starts dying, strip everything

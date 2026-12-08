@@ -50,17 +50,23 @@ impl JMXVBMS {
     /// group — a wgpu validation error that quits the app. Skeleton-less spawns of
     /// skinned `.bms` files (ground drops of armor, skill-object models) are the
     /// normal case, not an anomaly.
-    pub fn to_mesh(&self, reverse_winding: bool, with_skinning: bool) -> Mesh {
+    ///
+    /// `usage` decides whether the vertex data stays readable on the CPU after
+    /// the GPU upload. Only pass `MAIN_WORLD` along with `RENDER_WORLD` when
+    /// CPU code reads the triangles: mesh raycasts (nameplate occlusion against
+    /// static map objects) silently miss a RENDER_WORLD-only mesh. Everything
+    /// else should be RENDER_WORLD-only, so the main-world copy is dropped and
+    /// the upload moves the buffers instead of deep-cloning them during
+    /// Extract. Handle, `Assets::contains` and the AABB (`final_aabb`) all
+    /// survive extraction, so the spawn caches and frustum culling keep working.
+    pub fn to_mesh(
+        &self,
+        reverse_winding: bool,
+        with_skinning: bool,
+        usage: RenderAssetUsages,
+    ) -> Mesh {
         let bms = self;
-        // MAIN_WORLD retention is required on top of RENDER_WORLD: mesh
-        // raycasting (character picking in the selection scene, later
-        // click-to-target in the world) reads the vertex data CPU-side, and a
-        // RENDER_WORLD-only mesh is unloaded from the main world after the
-        // GPU upload — raycasts against it silently never hit.
-        let mut mesh = Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        );
+        let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, usage);
 
         let mut positions: Vec<[f32; 3]> = Vec::with_capacity(bms.vertex_data.vertices.len());
         let mut normals: Vec<[f32; 3]> = Vec::with_capacity(bms.vertex_data.vertices.len());
@@ -183,13 +189,13 @@ mod tests {
     #[test]
     fn joint_attributes_follow_with_skinning_flag() {
         let bms = fixture(true);
-        let skinned = bms.to_mesh(false, true);
+        let skinned = bms.to_mesh(false, true, RenderAssetUsages::default());
         assert!(skinned.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX));
         assert!(skinned.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT));
         // An unskinned spawn of the same skinned .bms must not carry joint
         // attributes: the pipeline (specialized from attributes) and the bind
         // group (per-entity skin data) would disagree — wgpu validation error.
-        let unskinned = bms.to_mesh(false, false);
+        let unskinned = bms.to_mesh(false, false, RenderAssetUsages::default());
         assert!(!unskinned.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX));
         assert!(!unskinned.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT));
     }
