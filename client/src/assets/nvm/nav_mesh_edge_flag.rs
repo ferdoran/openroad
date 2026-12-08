@@ -14,9 +14,9 @@
 /// Blocked      = 3    // BlockDst2Src | BlockSrc2Dst
 /// Internal     = 4    // edge inside one nav mesh
 /// Global       = 8    // edge on a nav mesh boundary; on an object outline
-///                     // edge this marks a transfer point to terrain/another
-///                     // object (a hint only — unmarked outlines still let a
-///                     // mover walk off, or stairs would trap them)
+///                     // edge a portal to another object: passable only
+///                     // while an object meets it (unmarked outlines still
+///                     // let a mover walk off, or stairs would trap them)
 /// Underpass    = 16   // actor passthrough from outside, blocked from inside
 /// Entrance     = 32   // dungeon (obsolete?)
 /// Bit6         = 64

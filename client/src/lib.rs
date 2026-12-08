@@ -18,6 +18,8 @@ pub mod util {
     /// camera `Sequence` from them; like the rest of this surface the module
     /// references nothing outside `util`.
     pub mod tweening_ext;
+    /// XZ bucket grid the nav mesh parsers build their broad phase with.
+    pub mod xz_buckets;
 }
 
 pub mod assets {

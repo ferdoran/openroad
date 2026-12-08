@@ -31,7 +31,8 @@ graphics:
     min_distance: 800.0
     # trees/grass: the heaviest alpha-tested overdraw (docs/perf-remote.md)
     nature_view_distance: 1200.0
-    # and only 70% of them spawn at all (a stable, even thinning)
+    # and only 70% of them are drawn (a stable, even thinning; the rest keep
+    # their collision)
     nature_density: 0.7
     # swaying trees, flags and lamps (Dynamic Animation)
     animate: false

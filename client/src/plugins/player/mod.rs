@@ -542,6 +542,12 @@ pub fn spawn_player_character(
     player_entity
 }
 
+/// How long a move may sit on [`NavStep::Unknown`] before the order is
+/// dropped. Streaming a region's nav data in takes a fraction of a second
+/// after it is in range; two seconds is well past that, so only a step that
+/// will never resolve hits it.
+const STALLED_MOVE_TIMEOUT_SECS: f32 = 2.0;
+
 fn handle_player_commands(
     mut player_commands: ResMut<PlayerCommands>,
     time: Res<Time>,
@@ -555,8 +561,10 @@ fn handle_player_commands(
         ),
         With<Player>,
     >,
+    mut stalled_for: Local<f32>,
 ) {
     if !player_commands.has_any_commands() {
+        *stalled_for = 0.0;
         return;
     }
     if let Ok((_entity, mut transform, speed, mut nav_location)) = player_query.single_mut() {
@@ -611,17 +619,28 @@ fn handle_player_commands(
         // plugins::nav::location).
         match nav_raycast.step(transform.translation, next_xz, *nav_location) {
             NavStep::Moved { position, location } => {
+                *stalled_for = 0.0;
                 transform.translation = position;
                 *nav_location = location;
             }
             // Walked into a wall: hold position and drop the move order.
             NavStep::Blocked => {
+                *stalled_for = 0.0;
                 player_commands.0.clear();
             }
             // Nav data for the destination isn't streamed in yet. Hold position
             // and retry next frame — never treat this as a wall, or the player
-            // gets stuck at streaming seams.
-            NavStep::Unknown => {}
+            // gets stuck at streaming seams. But not forever: a step off the
+            // edge of an object with nothing below it (a dungeon floor's rim)
+            // is also `Unknown`, and retrying that kept the player running in
+            // place. Give up once it has lasted longer than a stream-in takes.
+            NavStep::Unknown => {
+                *stalled_for += time.delta_secs();
+                if *stalled_for > STALLED_MOVE_TIMEOUT_SECS {
+                    *stalled_for = 0.0;
+                    player_commands.0.clear();
+                }
+            }
         }
     }
 }

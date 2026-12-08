@@ -71,6 +71,18 @@ pub fn classify_crossing(a: Vec2, b: Vec2, edge: &EdgeProbe) -> Option<EdgeCross
     })
 }
 
+/// Where along `src`→`dst`, as a fraction in `0..=1`, the step `a`→`b`
+/// crosses it. Only meaningful once [`segments_intersect`] said they cross;
+/// parallel segments give the midpoint.
+pub fn edge_param(a: Vec2, b: Vec2, src: Vec2, dst: Vec2) -> f32 {
+    let (r, s) = (b - a, dst - src);
+    let denom = r.perp_dot(s);
+    if denom.abs() < 1e-12 {
+        return 0.5;
+    }
+    ((src - a).perp_dot(r) / denom).clamp(0.0, 1.0)
+}
+
 /// Do the 2D segments `p1p2` and `p3p4` properly cross? Uses the signed-area
 /// (orientation) test on both endpoint pairs. Collinear/just-touching cases are
 /// treated as non-crossing, which is fine for blocking walls.
@@ -111,6 +123,18 @@ mod tests {
     fn cross(flag: u8, step: (Vec2, Vec2)) -> Option<EdgeCross> {
         let flag = NavMeshEdgeFlag(flag);
         classify_crossing(step.0, step.1, &probe(&flag))
+    }
+
+    #[test]
+    fn edge_param_finds_the_crossing_along_the_edge() {
+        // The step crosses the x = 0 edge (y -10..10) at y = 5: 3/4 along it.
+        let u = edge_param(
+            Vec2::new(-5.0, 5.0),
+            Vec2::new(5.0, 5.0),
+            Vec2::new(0.0, -10.0),
+            Vec2::new(0.0, 10.0),
+        );
+        assert!((u - 0.75).abs() < 1e-6, "{u}");
     }
 
     #[test]

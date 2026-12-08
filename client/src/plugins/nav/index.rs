@@ -36,13 +36,45 @@ const BOUNDS_PAD: f32 = 5.0;
 const MAX_QUERY_CELLS: i32 = 64;
 
 /// Spatial index of every loaded [`ObjectNavMesh`] entity, keyed by world XZ
-/// cell. Rebuilt by [`rebuild_nav_object_grid`].
+/// cell. Maintained by [`rebuild_nav_object_grid`].
 #[derive(Resource, Default)]
 pub struct NavObjectGrid {
     cells: HashMap<(i32, i32), Vec<Entity>>,
+    /// The cell range each object is filed under, so it can be taken out again
+    /// without a full rebuild.
+    placed: HashMap<Entity, ((i32, i32), (i32, i32))>,
 }
 
 impl NavObjectGrid {
+    /// Files `entity` in every cell its world XZ footprint `min..max` overlaps.
+    fn insert(&mut self, entity: Entity, min: Vec2, max: Vec2) {
+        let range = (Self::key(min.x, min.y), Self::key(max.x, max.y));
+        for cx in range.0 .0..=range.1 .0 {
+            for cz in range.0 .1..=range.1 .1 {
+                self.cells.entry((cx, cz)).or_default().push(entity);
+            }
+        }
+        self.placed.insert(entity, range);
+    }
+
+    /// Takes `entity` out of every cell it was filed under. A no-op for an
+    /// entity that was never filed.
+    fn remove(&mut self, entity: Entity) {
+        let Some((lo, hi)) = self.placed.remove(&entity) else {
+            return;
+        };
+        for cx in lo.0..=hi.0 {
+            for cz in lo.1..=hi.1 {
+                if let Some(entities) = self.cells.get_mut(&(cx, cz)) {
+                    entities.retain(|e| *e != entity);
+                    if entities.is_empty() {
+                        self.cells.remove(&(cx, cz));
+                    }
+                }
+            }
+        }
+    }
+
     fn key(x: f32, z: f32) -> (i32, i32) {
         (
             (x / CELL_SIZE).floor() as i32,
@@ -90,16 +122,22 @@ impl NavObjectGrid {
     }
 }
 
-/// Rebuilds [`NavObjectGrid`] when the set of nav objects or their placement
-/// changes.
+/// Keeps [`NavObjectGrid`] in step with the nav objects, entity by entity.
 ///
-/// Runs in `PostUpdate` after transform propagation so the `GlobalTransform`s
-/// read here are this frame's. Map objects are static, so in practice this
-/// fires when a region streams in or out, or when the world origin rebases —
-/// not every frame.
+/// Runs after transform propagation so the `GlobalTransform`s read here are
+/// this frame's. Map objects are static, so in practice this fires when a
+/// region streams in or out, or when the world origin rebases.
+///
+/// Incremental rather than a full rebuild: object spawning is budgeted per
+/// frame, so a region load adds objects over many consecutive frames, and a
+/// full rebuild each of those frames re-bucketed every loaded object again and
+/// again. Now only the added, moved and removed objects are touched.
+///
+/// An object whose meshes have not loaded yet has no footprint; it is parked
+/// and retried each frame until it does.
 pub fn rebuild_nav_object_grid(
     mut grid: ResMut<NavObjectGrid>,
-    objects: Query<(Entity, &ObjectNavMesh, &GlobalTransform)>,
+    objects: Query<(&ObjectNavMesh, &GlobalTransform)>,
     changed: Query<
         Entity,
         (
@@ -109,44 +147,26 @@ pub fn rebuild_nav_object_grid(
     >,
     mut removed: RemovedComponents<ObjectNavMesh>,
     bms_meshes: Res<Assets<JMXVBMS>>,
-    mut assets_ready: Local<bool>,
+    mut pending: Local<Vec<Entity>>,
 ) {
-    let dirty = !changed.is_empty() || removed.read().next().is_some() || !*assets_ready;
-    if !dirty {
+    for entity in removed.read() {
+        grid.remove(entity);
+    }
+    if changed.is_empty() && pending.is_empty() {
         return;
     }
 
-    // The meshes an object's footprint is derived from load asynchronously, so
-    // a rebuild triggered by the spawn alone would size the entry from whatever
-    // had arrived by then. Re-run while any handle is still unresolved.
-    //
-    // Computed after the early-out, not before it: this is a nested walk of every
-    // loaded nav object times every `.bms` handle, each an `Assets` hash lookup,
-    // and in steady state its result was discarded unread — the system runs in
-    // PostUpdate with no run condition, so that was hundreds to thousands of
-    // lookups per frame for nothing. The semantics are unchanged because `dirty`
-    // already includes `!*assets_ready`: whenever the value could still be false
-    // it is recomputed anyway.
-    *assets_ready = objects.iter().all(|(_, object_nav, _)| {
-        object_nav
-            .0
-            .iter()
-            .all(|handle| bms_meshes.get(handle).is_some())
-    });
-
-    grid.cells.clear();
-    for (entity, object_nav, transform) in objects.iter() {
-        let Some((min, max)) = world_footprint(object_nav, transform, &bms_meshes) else {
+    let mut todo = std::mem::take(&mut *pending);
+    todo.extend(changed.iter());
+    for entity in todo {
+        grid.remove(entity);
+        let Ok((object_nav, transform)) = objects.get(entity) else {
+            // Despawned (or lost its nav mesh) since it was queued.
             continue;
         };
-        let (min_cell, max_cell) = (
-            NavObjectGrid::key(min.x, min.y),
-            NavObjectGrid::key(max.x, max.y),
-        );
-        for cx in min_cell.0..=max_cell.0 {
-            for cz in min_cell.1..=max_cell.1 {
-                grid.cells.entry((cx, cz)).or_default().push(entity);
-            }
+        match world_footprint(object_nav, transform, &bms_meshes) {
+            Some((min, max)) => grid.insert(entity, min, max),
+            None => pending.push(entity),
         }
     }
 }
@@ -230,6 +250,7 @@ mod tests {
                 // The footprint the grid buckets by now comes from the nav
                 // bounds, not the visual box: a 40x40 deck.
                 bounds: (Vec3::new(-20.0, 0.0, -20.0), Vec3::new(20.0, 0.0, 20.0)),
+                index: None,
             }),
             material: String::new(),
             bone_data: None,
@@ -398,5 +419,48 @@ mod tests {
             found.contains(&entity),
             "a long step must still see the object it passes through"
         );
+    }
+
+    /// Updating one object leaves the others filed where they were, and a
+    /// moved object leaves the cell it moved out of.
+    #[test]
+    fn moving_one_object_updates_only_its_own_entry() {
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            bevy::asset::AssetPlugin::default(),
+        ))
+        .init_asset::<JMXVBMS>()
+        .init_resource::<NavObjectGrid>()
+        .add_systems(Update, rebuild_nav_object_grid);
+
+        let handle = app
+            .world_mut()
+            .resource_mut::<Assets<JMXVBMS>>()
+            .add(footprint_bms());
+        let still = app
+            .world_mut()
+            .spawn((
+                ObjectNavMesh(vec![handle.clone()]),
+                GlobalTransform::from(Transform::from_xyz(100.0, 0.0, 100.0)),
+            ))
+            .id();
+        let mover = app
+            .world_mut()
+            .spawn((
+                ObjectNavMesh(vec![handle]),
+                GlobalTransform::from(Transform::from_xyz(1100.0, 0.0, 100.0)),
+            ))
+            .id();
+        app.update();
+
+        *app.world_mut().get_mut::<GlobalTransform>(mover).unwrap() =
+            GlobalTransform::from(Transform::from_xyz(2100.0, 0.0, 100.0));
+        app.update();
+
+        let grid = app.world().resource::<NavObjectGrid>();
+        assert_eq!(grid.candidates(Vec2::new(100.0, 100.0)), [still]);
+        assert!(grid.candidates(Vec2::new(1100.0, 100.0)).is_empty());
+        assert_eq!(grid.candidates(Vec2::new(2100.0, 100.0)), [mover]);
     }
 }
