@@ -210,6 +210,14 @@ terrain: the objects that most need that hand-off do not carry it. It reads as
 a dungeon/room-linkage mechanism, which matches `LinkEdge` joining one object's
 global edge to *another object's* — object↔object, never object↔terrain.
 
+The client therefore treats a `Global` outline edge as a **portal**: crossing it
+from inside an object is a step onto whichever loaded object has an outline
+edge meeting it (endpoints within 5 units, `SEAM_EPSILON` in `plugins/nav`),
+and a wall while no such object exists. Before, every `Global` edge was a plain
+walk-off, so the rim of a dungeon block or bridge span whose neighbour was
+missing dropped the mover off the edge. Unflagged outline edges are unchanged:
+they still let a mover walk off onto the terrain, or stairs would trap them.
+
 That leaves `NavCellQuad`'s object index list (`objIndex[]`, parsed into
 `ObjectIndices` and currently unused) as the only thing in the format that
 relates a terrain cell to the object standing on it.

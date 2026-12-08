@@ -27,10 +27,14 @@ use crate::plugins::dungeon::{mirror_matrix, raw_block_matrix, raw_prop_matrix, 
 use crate::plugins::dungeon::{DungeonBlock, EnterDungeon};
 use crate::plugins::world_origin::WorldOrigin;
 
+use super::OBJECT_BLOCK_Y_BAND;
+
 /// An invisible collision obstacle (a `Flag & 2` prop), render-space XZ.
 #[derive(Debug, Clone, Copy)]
 pub struct CollisionCircle {
     pub center: Vec2,
+    /// Render-space height of the prop's origin — the floor it stands on.
+    pub y: f32,
     pub radius: f32,
 }
 
@@ -88,8 +92,10 @@ impl DungeonNavData {
             let block_world = mirror_matrix(raw_block_matrix(block));
             for obj in block.objects.iter().filter(|o| o.is_collision_only()) {
                 let center_sro = (block_world * raw_prop_matrix(obj)).transform_point3(Vec3::ZERO);
+                let center = origin.to_render(center_sro);
                 circles.push(CollisionCircle {
-                    center: origin.to_render(center_sro).xz(),
+                    center: center.xz(),
+                    y: center.y,
                     radius: circle_radius(obj),
                 });
             }
@@ -139,8 +145,17 @@ impl DungeonNavData {
     /// Outside a circle, entering or crossing it blocks; already inside
     /// (mis-resolve, spawn overlap), only moves that don't go deeper pass —
     /// missing data must never wall a mover in.
-    pub fn step_blocked_by_circle(&self, from: Vec2, to: Vec2) -> bool {
+    ///
+    /// Only circles on the mover's own storey apply: a prop on the floor
+    /// above or below is not in the way, the same storey rule object edges
+    /// use ([`OBJECT_BLOCK_Y_BAND`]).
+    pub fn step_blocked_by_circle(&self, from: Vec3, to: Vec2) -> bool {
+        let from_y = from.y;
+        let from = from.xz();
         self.circles.iter().any(|circle| {
+            if (circle.y - from_y).abs() > OBJECT_BLOCK_Y_BAND {
+                return false;
+            }
             let d_from = from.distance(circle.center);
             let d_to = to.distance(circle.center);
             if d_from < circle.radius {
@@ -293,18 +308,48 @@ mod test {
             vec![],
             vec![CollisionCircle {
                 center: Vec2::new(0.0, 0.0),
+                y: 0.0,
                 radius: 10.0,
             }],
         );
         // Entering from outside.
-        assert!(nav.step_blocked_by_circle(Vec2::new(20.0, 0.0), Vec2::new(5.0, 0.0)));
+        assert!(
+            nav.step_blocked_by_circle(Vec2::new(20.0, 0.0).extend(0.0).xzy(), Vec2::new(5.0, 0.0))
+        );
         // Passing clean through.
-        assert!(nav.step_blocked_by_circle(Vec2::new(20.0, 0.0), Vec2::new(-20.0, 0.0)));
+        assert!(nav.step_blocked_by_circle(
+            Vec2::new(20.0, 0.0).extend(0.0).xzy(),
+            Vec2::new(-20.0, 0.0)
+        ));
         // Skirting past outside the radius.
-        assert!(!nav.step_blocked_by_circle(Vec2::new(20.0, 15.0), Vec2::new(-20.0, 15.0)));
+        assert!(!nav.step_blocked_by_circle(
+            Vec2::new(20.0, 15.0).extend(0.0).xzy(),
+            Vec2::new(-20.0, 15.0)
+        ));
         // Inside: moving outward is allowed, deeper is not.
-        assert!(!nav.step_blocked_by_circle(Vec2::new(5.0, 0.0), Vec2::new(8.0, 0.0)));
-        assert!(nav.step_blocked_by_circle(Vec2::new(5.0, 0.0), Vec2::new(1.0, 0.0)));
+        assert!(
+            !nav.step_blocked_by_circle(Vec2::new(5.0, 0.0).extend(0.0).xzy(), Vec2::new(8.0, 0.0))
+        );
+        assert!(
+            nav.step_blocked_by_circle(Vec2::new(5.0, 0.0).extend(0.0).xzy(), Vec2::new(1.0, 0.0))
+        );
+    }
+
+    /// A collision prop on another storey is not in the way.
+    #[test]
+    fn circles_on_another_storey_do_not_block() {
+        let nav = data(
+            vec![],
+            vec![CollisionCircle {
+                center: Vec2::new(0.0, 0.0),
+                y: 200.0,
+                radius: 10.0,
+            }],
+        );
+        let below = Vec3::new(20.0, 0.0, 0.0);
+        assert!(!nav.step_blocked_by_circle(below, Vec2::new(-20.0, 0.0)));
+        let level = Vec3::new(20.0, 200.0, 0.0);
+        assert!(nav.step_blocked_by_circle(level, Vec2::new(-20.0, 0.0)));
     }
 
     #[test]

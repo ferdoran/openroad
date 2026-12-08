@@ -11,6 +11,18 @@ pub struct Tile {
     texture_id: i16,
 }
 
+#[cfg(test)]
+impl Tile {
+    /// A walkable tile belonging to quad cell `cell_id`.
+    pub(crate) fn new(cell_id: u32) -> Self {
+        Self {
+            cell_id,
+            flag: 0,
+            texture_id: 0,
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 #[allow(dead_code)]
 pub struct TileMap(pub Vec<Tile>);
@@ -29,6 +41,19 @@ impl TileMap {
             return None;
         }
         self.0.get((z * 96 + x) as usize).map(|t| t.flag & 1 != 0)
+    }
+
+    /// The quad cell the 20-unit tile covering a region-local position belongs
+    /// to. `None` outside the 96x96 grid or without a tile map.
+    pub fn cell_id_at(&self, local: bevy::math::Vec2) -> Option<u32> {
+        let (x, z) = (
+            (local.x / 20.0).floor() as i32,
+            (local.y / 20.0).floor() as i32,
+        );
+        if !(0..96).contains(&x) || !(0..96).contains(&z) {
+            return None;
+        }
+        self.0.get((z * 96 + x) as usize).map(|t| t.cell_id)
     }
 }
 

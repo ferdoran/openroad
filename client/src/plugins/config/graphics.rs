@@ -564,11 +564,13 @@ pub struct ObjectLodSettings {
     /// (68 -> 79 FPS) and 1200 to 7.3M (86 FPS), with the fog already hiding
     /// most of what is cut.
     pub nature_view_distance: f32,
-    /// Share of `res/nature/` placements (trees, grass, flowers) that spawn
-    /// at all, 0..=1. 1 (the default) is every placement, as authored. Lower
+    /// Share of `res/nature/` placements (trees, grass, flowers) that are
+    /// drawn, 0..=1. 1 (the default) is every placement, as authored. Lower
     /// thins vegetation evenly by a stable hash per placement, cutting the
     /// alpha-tested overdraw within `nature_view_distance` too, which the
-    /// distance cap cannot. It applies to regions loaded afterwards.
+    /// distance cap cannot. A thinned placement still spawns, hidden, so its
+    /// collision stays (`map::objects::CollisionOnly`). It applies to regions
+    /// loaded afterwards.
     pub nature_density: f32,
     /// Animate map props (swaying trees, flags, lamps, wheels; the original's
     /// Dynamic Animation option). Off holds them still, which saves the bone

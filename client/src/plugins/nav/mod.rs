@@ -3,7 +3,7 @@ use bevy::math::Affine3A;
 use bevy::prelude::*;
 
 use crate::assets::bms::mesh::JMXVBMS;
-use crate::assets::bms::navmesh::BmsNavMesh;
+use crate::assets::bms::navmesh::{BmsNavMesh, NavCell};
 use crate::assets::nvm::JMXVNVM;
 use crate::plugins::map::terrain::{TerrainNavMeshData, REGION_SIZE};
 
@@ -14,7 +14,7 @@ pub mod index;
 pub mod location;
 
 use dungeon::ActiveDungeonNav;
-use edges::{classify_crossing, EdgeCross, EdgeProbe};
+use edges::{classify_crossing, edge_param, EdgeCross, EdgeProbe};
 pub use index::NavObjectGrid;
 pub use location::{NavLocation, NavStep};
 
@@ -155,7 +155,6 @@ impl NavMeshRaycast<'_, '_> {
             let open_cells = nav_mesh.quad_cell_list.open_cell_count.max(0) as usize;
             let on_ice = nav_mesh.is_ice_at(local.x, local.y);
             let cell = nav_mesh
-                .quad_cell_list
                 .cell_at(local)
                 .filter(|index| on_ice || *index < open_cells);
 
@@ -217,7 +216,7 @@ impl NavMeshRaycast<'_, '_> {
         // with no mesh — an extra wall test on top of whatever surface the
         // mover is on.
         if let Some(dungeon) = &self.dungeon {
-            if dungeon.data.step_blocked_by_circle(from.xz(), to_xz) {
+            if dungeon.data.step_blocked_by_circle(from, to_xz) {
                 return NavStep::Blocked;
             }
         }
@@ -420,8 +419,7 @@ impl NavMeshRaycast<'_, '_> {
                     // A frozen plane is walkable regardless of the terrain cell
                     // openness beneath it: you can cross a lake's ice even where its
                     // bed is deep, closed water.
-                    nav_mesh.is_ice_at(local.x, local.y)
-                        || nav_mesh.quad_cell_list.is_walkable_at(local)
+                    nav_mesh.is_ice_at(local.x, local.y) || nav_mesh.is_walkable_at(local)
                 });
         }
         true
@@ -479,27 +477,23 @@ impl NavMeshRaycast<'_, '_> {
                 continue;
             }
 
-            for edge in nav.outline_edges.iter().chain(nav.inline_edges.iter()) {
+            for (edge, _) in nav.edges_near(a, b) {
                 if !edge.flag.is_blocked() {
                     continue;
                 }
                 let v0 = nav.vertices[edge.src_vertex as usize].position;
                 let v1 = nav.vertices[edge.dst_vertex as usize].position;
 
-                // Only walls on the mover's own storey apply, so an overhead
-                // bridge deck doesn't block the ground running beneath it.
-                let edge_y =
-                    0.5 * (transform.transform_point(v0).y + transform.transform_point(v1).y);
-                if (edge_y - from.y).abs() > OBJECT_BLOCK_Y_BAND {
-                    continue;
-                }
-
                 let probe = EdgeProbe {
                     src: Vec2::new(v0.x, v0.z),
                     dst: Vec2::new(v1.x, v1.z),
                     flag: &edge.flag,
                 };
-                if classify_crossing(a, b, &probe) == Some(EdgeCross::Blocked) {
+                // Only walls on the mover's own storey apply, so an overhead
+                // bridge deck doesn't block the ground running beneath it.
+                if classify_crossing(a, b, &probe) == Some(EdgeCross::Blocked)
+                    && on_movers_storey(transform, v0, v1, a, b, from.y)
+                {
                     return true;
                 }
             }
@@ -602,26 +596,22 @@ impl NavMeshRaycast<'_, '_> {
             let Some(nav) = &bms.navmesh else { continue };
             loaded = true;
 
-            let outline = nav.outline_edges.iter().map(|edge| (edge, true));
-            let inline = nav.inline_edges.iter().map(|edge| (edge, false));
-            for (edge, is_outline) in outline.chain(inline) {
+            for (edge, is_outline) in nav.edges_near(a, b) {
                 let v0 = nav.vertices[edge.src_vertex as usize].position;
                 let v1 = nav.vertices[edge.dst_vertex as usize].position;
-
-                // An object's mesh can span several storeys in the same XZ
-                // area; only edges on the mover's own level apply.
-                let edge_y =
-                    0.5 * (transform.transform_point(v0).y + transform.transform_point(v1).y);
-                if (edge_y - from.y).abs() > OBJECT_BLOCK_Y_BAND {
-                    continue;
-                }
 
                 let probe = EdgeProbe {
                     src: Vec2::new(v0.x, v0.z),
                     dst: Vec2::new(v1.x, v1.z),
                     flag: &edge.flag,
                 };
-                match classify_crossing(a, b, &probe) {
+                let crossing = classify_crossing(a, b, &probe);
+                // An object's mesh can span several storeys in the same XZ
+                // area; only edges on the mover's own level apply.
+                if crossing.is_none() || !on_movers_storey(transform, v0, v1, a, b, from.y) {
+                    continue;
+                }
+                match crossing {
                     Some(EdgeCross::Blocked) => return Some(ObjectCrossing::Blocked),
                     // Crossing the border of the walkable area outwards.
                     Some(EdgeCross::Passable) if is_outline => {
@@ -646,11 +636,22 @@ impl NavMeshRaycast<'_, '_> {
                         if edge.flag.is_underpass() {
                             return Some(ObjectCrossing::Blocked);
                         }
-                        // Not gated on the Global flag: an unmarked outline edge
-                        // must still let the mover walk off, or stairs become
-                        // traps.
-                        exits =
-                            Some((transform.transform_point(v0), transform.transform_point(v1)));
+                        let world_edge =
+                            (transform.transform_point(v0), transform.transform_point(v1));
+                        // A Global outline edge is a portal to *another object*
+                        // (the `.nvm` LinkEdge table links Global edges to
+                        // Global edges; dungeon blocks meet the same way). It
+                        // is a passage only while an object on the far side
+                        // meets it; with nothing there it stays a wall, rather
+                        // than dropping the mover off the end of a bridge span
+                        // or into the void past a dungeon block.
+                        //
+                        // An unmarked outline edge still lets the mover walk
+                        // off onto the terrain, or stairs become traps.
+                        if edge.flag.is_global() && !self.seam_has_neighbour(object, world_edge) {
+                            return Some(ObjectCrossing::Blocked);
+                        }
+                        exits = Some(world_edge);
                     }
                     _ => {}
                 }
@@ -777,24 +778,23 @@ impl NavMeshRaycast<'_, '_> {
                 continue;
             }
 
-            for edge in &nav.outline_edges {
-                let v0 = nav.vertices[edge.src_vertex as usize].position;
-                let v1 = nav.vertices[edge.dst_vertex as usize].position;
-
-                // Only borders on the mover's own storey are entrances; an
-                // overhead deck's outline is not a door from the ground.
-                let edge_y =
-                    0.5 * (transform.transform_point(v0).y + transform.transform_point(v1).y);
-                if (edge_y - from.y).abs() > OBJECT_BLOCK_Y_BAND {
+            for (edge, is_outline) in nav.edges_near(a, b) {
+                if !is_outline {
                     continue;
                 }
+                let v0 = nav.vertices[edge.src_vertex as usize].position;
+                let v1 = nav.vertices[edge.dst_vertex as usize].position;
 
                 let probe = EdgeProbe {
                     src: Vec2::new(v0.x, v0.z),
                     dst: Vec2::new(v1.x, v1.z),
                     flag: &edge.flag,
                 };
-                if classify_crossing(a, b, &probe) == Some(EdgeCross::Passable) {
+                // Only borders on the mover's own storey are entrances; an
+                // overhead deck's outline is not a door from the ground.
+                if classify_crossing(a, b, &probe) == Some(EdgeCross::Passable)
+                    && on_movers_storey(transform, v0, v1, a, b, from.y)
+                {
                     return true;
                 }
             }
@@ -833,7 +833,7 @@ impl NavMeshRaycast<'_, '_> {
                 continue;
             }
 
-            for cell in &nav.cells {
+            for cell in probe_cells(nav, local_origin, local_dir) {
                 let (a, b, c) = nav.cell_triangle(cell);
                 let Some(t) = ray_triangle_intersection(local_origin, local_dir, a, b, c) else {
                     continue;
@@ -869,20 +869,7 @@ impl NavMeshRaycast<'_, '_> {
             let local_min = a.min(b);
             let local_max = a.max(b);
 
-            let terrain_edges = nav_mesh
-                .global_edge_list
-                .0
-                .iter()
-                .map(|e| (&e.flag, e.line))
-                .chain(
-                    nav_mesh
-                        .internal_edge_list
-                        .0
-                        .iter()
-                        .map(|e| (&e.flag, e.line)),
-                );
-
-            for (flag, line) in terrain_edges {
+            for (flag, line) in nav_mesh.blocked_edges_near(local_min, local_max) {
                 if !flag.is_blocked() {
                     continue;
                 }
@@ -961,7 +948,7 @@ impl NavMeshRaycast<'_, '_> {
                     continue;
                 }
 
-                for cell in &nav.cells {
+                for cell in probe_cells(nav, local_origin, local_dir) {
                     let (a, b, c) = nav.cell_triangle(cell);
                     let Some(t) = ray_triangle_intersection(local_origin, local_dir, a, b, c)
                     else {
@@ -1005,6 +992,10 @@ impl NavMeshRaycast<'_, '_> {
         transform: &GlobalTransform,
         edge: (Vec3, Vec3),
     ) -> bool {
+        let inverse = transform.affine().inverse();
+        let local = |p: Vec3| inverse.transform_point3(p).xz();
+        let pad = Vec2::splat(SEAM_EPSILON);
+        let (a, b) = (local(edge.0), local(edge.1));
         object_nav.0.iter().any(|handle| {
             let Some(bms) = self.bms_meshes.get(handle) else {
                 return false;
@@ -1012,15 +1003,31 @@ impl NavMeshRaycast<'_, '_> {
             let Some(nav) = &bms.navmesh else {
                 return false;
             };
-            nav.outline_edges.iter().any(|candidate| {
-                let v0 = nav.vertices[candidate.src_vertex as usize].position;
-                let v1 = nav.vertices[candidate.dst_vertex as usize].position;
-                edges_coincide(
-                    (transform.transform_point(v0), transform.transform_point(v1)),
-                    edge,
-                )
-            })
+            // Any coinciding edge lies within the padded box of the seam.
+            let near = nav.edges_near(a.min(b) - pad, a.max(b) + pad);
+            near.filter(|(_, is_outline)| *is_outline)
+                .any(|(candidate, _)| {
+                    let v0 = nav.vertices[candidate.src_vertex as usize].position;
+                    let v1 = nav.vertices[candidate.dst_vertex as usize].position;
+                    edges_coincide(
+                        (transform.transform_point(v0), transform.transform_point(v1)),
+                        edge,
+                    )
+                })
         })
+    }
+
+    /// Whether another loaded object has an outline edge meeting the world
+    /// space seam `edge` — i.e. there is something on the far side of
+    /// `object`'s Global edge to walk onto.
+    fn seam_has_neighbour(&self, object: Entity, edge: (Vec3, Vec3)) -> bool {
+        let pad = Vec2::splat(SEAM_EPSILON);
+        let (a, b) = (edge.0.xz(), edge.1.xz());
+        self.objects_over_segment(a.min(b) - pad, a.max(b) + pad)
+            .filter(|(entity, _, _)| *entity != object)
+            .any(|(_, object_nav, transform)| {
+                self.object_has_outline_edge(object_nav, transform, edge)
+            })
     }
 
     /// Nav mesh surface height (world Y) at a world-space XZ position, from
@@ -1058,9 +1065,49 @@ enum ObjectCrossing {
 }
 
 /// How close two outline-edge endpoints must be, in world units, to count as
-/// the same seam. Parts of one compound object are authored to meet exactly,
-/// so this only has to absorb the f32 error of two transform round trips.
-const SEAM_EPSILON: f32 = 0.5;
+/// the same seam. Linked Global edges (bridge spans, dungeon blocks) are
+/// authored to meet, but not always to the unit: endpoints a few units apart
+/// still form one portal. 5 absorbs that slop while staying far below the
+/// length of any real outline edge, so unrelated edges never match.
+const SEAM_EPSILON: f32 = 5.0;
+
+/// Whether the step `a`→`b` (object-local XZ) crosses the object edge
+/// `v0`→`v1` on the mover's own storey: the edge's world height *where the
+/// step crosses it* is within [`OBJECT_BLOCK_Y_BAND`] of the mover's feet.
+///
+/// Taken at the crossing point, not the edge's midpoint: a long sloped edge (a
+/// ramp's side, a wall run thousands of units long) can sit a storey away
+/// from its own midpoint height at the place the mover actually meets it.
+fn on_movers_storey(
+    transform: &GlobalTransform,
+    v0: Vec3,
+    v1: Vec3,
+    a: Vec2,
+    b: Vec2,
+    mover_y: f32,
+) -> bool {
+    let u = edge_param(a, b, v0.xz(), v1.xz());
+    let edge_y = transform.transform_point(v0.lerp(v1, u)).y;
+    (edge_y - mover_y).abs() <= OBJECT_BLOCK_Y_BAND
+}
+
+/// The triangles a downward probe from `origin` along `dir` (object-local)
+/// can hit: one bucket of the mesh's index for a vertical probe — the only
+/// kind the movement queries cast, since instances are yaw + mirror +
+/// translation — and every triangle otherwise.
+fn probe_cells<'a>(
+    nav: &'a BmsNavMesh,
+    origin: Vec3,
+    dir: Vec3,
+) -> impl Iterator<Item = &'a NavCell> + 'a {
+    let vertical = dir.x.abs() < 1e-4 && dir.z.abs() < 1e-4;
+    let (under, all) = if vertical {
+        (Some(nav.cells_under(origin.xz())), None)
+    } else {
+        (None, Some(nav.cells.iter()))
+    };
+    under.into_iter().flatten().chain(all.into_iter().flatten())
+}
 
 /// Whether two world-space outline edges describe the same seam, in either
 /// orientation.
@@ -1340,6 +1387,11 @@ mod tests {
     ///   0 ---- 1      +---> +x
     /// ```
     fn deck_navmesh(blocked_side: bool) -> BmsNavMesh {
+        deck_navmesh_with_side(if blocked_side { BLOCKED } else { PASSABLE })
+    }
+
+    /// [`deck_navmesh`] with an arbitrary flag on the +x border.
+    fn deck_navmesh_with_side(side_flag: u8) -> BmsNavMesh {
         let corner = |x: f32, z: f32| NavVertex {
             position: Vec3::new(x, 0.0, z),
             bisector_index: 0,
@@ -1375,7 +1427,7 @@ mod tests {
             ],
             outline_edges: vec![
                 // +x border: the wall under test.
-                edge(1, 2, if blocked_side { BLOCKED } else { PASSABLE }),
+                edge(1, 2, side_flag),
                 // The other three borders are plain walk-off boundaries.
                 edge(2, 3, PASSABLE),
                 edge(3, 0, PASSABLE),
@@ -1398,10 +1450,18 @@ mod tests {
             },
             // Matches the corner vertices above.
             bounds: (Vec3::new(-20.0, 0.0, -20.0), Vec3::new(20.0, 0.0, 20.0)),
+            index: None,
         }
+        // The broad phase the loader builds, so the tests walk the same
+        // indexed paths the game does.
+        .with_index()
     }
 
     fn deck_bms(blocked_side: bool) -> JMXVBMS {
+        deck_bms_with_side(if blocked_side { BLOCKED } else { PASSABLE })
+    }
+
+    fn deck_bms_with_side(side_flag: u8) -> JMXVBMS {
         JMXVBMS {
             name: "test deck".to_string(),
             vertex_data: VertexData {
@@ -1411,7 +1471,7 @@ mod tests {
             },
             indices: Vec::new(),
             bounding_box: (Vec3::new(-20.0, 0.0, -20.0), Vec3::new(20.0, 0.0, 20.0)),
-            navmesh: Some(deck_navmesh(blocked_side)),
+            navmesh: Some(deck_navmesh_with_side(side_flag)),
             material: String::new(),
             bone_data: None,
         }
@@ -1764,6 +1824,7 @@ mod tests {
             region_id: 0x8001,
             data: DungeonNavData::from_circles(vec![CollisionCircle {
                 center: Vec2::new(0.0, 8.0),
+                y: 0.0,
                 radius: 3.0,
             }]),
             block_of_entity: Default::default(),
@@ -1851,6 +1912,7 @@ mod tests {
             height_map: HeightMap::flat(height),
             plane_type_map: Default::default(),
             plane_height_map: Default::default(),
+            blocked_edges: None,
         };
         let handle = app.world_mut().resource_mut::<Assets<JMXVNVM>>().add(nav);
         app.world_mut()
@@ -2155,6 +2217,63 @@ mod tests {
                 );
             }
             other => panic!("expected a transfer onto the next deck, got {other:?}"),
+        }
+    }
+
+    /// A Global outline edge is a portal to another object. With nothing on
+    /// the far side it is a wall — the mover must not drop off the end of a
+    /// span — and with a neighbour meeting the seam the mover crosses onto it.
+    #[test]
+    fn a_global_edge_is_a_wall_until_a_neighbour_meets_it() {
+        const GLOBAL: u8 = 8;
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            bevy::asset::AssetPlugin::default(),
+        ))
+        .init_asset::<JMXVNVM>()
+        .init_asset::<JMXVBMS>();
+
+        // Mirror only, no yaw: the deck's local +x border lands at world
+        // x = tx - 20.
+        let place = |x: f32| {
+            GlobalTransform::from(Transform::from_matrix(
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(-1.0, 1.0, 1.0),
+                    Quat::IDENTITY,
+                    Vec3::new(x, 0.0, 0.0),
+                ),
+            ))
+        };
+        let global_side = app
+            .world_mut()
+            .resource_mut::<Assets<JMXVBMS>>()
+            .add(deck_bms_with_side(GLOBAL));
+        let deck = app
+            .world_mut()
+            .spawn((ObjectNavMesh(vec![global_side.clone()]), place(0.0)))
+            .id();
+
+        let from = Vec3::new(-15.0, 0.0, 0.0);
+        let across = Vec2::new(-25.0, 0.0);
+        let on_deck = NavLocation::OnObject { object: deck };
+        assert_eq!(
+            run_step(&mut app, from, across, on_deck),
+            NavStep::Blocked,
+            "a Global edge with nothing beyond it must hold the mover"
+        );
+
+        // The next span, spanning world x in [-60, -20]: its local -x border
+        // lands on world x = -20, meeting the first deck's Global edge.
+        let next = app
+            .world_mut()
+            .spawn((ObjectNavMesh(vec![global_side]), place(-40.0)))
+            .id();
+        match run_step(&mut app, from, across, on_deck) {
+            NavStep::Moved { location, .. } => {
+                assert_eq!(location, NavLocation::OnObject { object: next });
+            }
+            other => panic!("expected to cross onto the next span, got {other:?}"),
         }
     }
 

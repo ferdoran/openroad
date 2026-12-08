@@ -3,6 +3,15 @@ use bytes::Buf;
 
 use crate::assets::nvm::nav_mesh_edge_flag::NavMeshEdgeFlag;
 use crate::util::buf_ext::BufExt;
+use crate::util::xz_buckets::XzBuckets;
+
+/// Smallest side, in object-local units, of a bucket in [`NavMeshIndex`]. A
+/// stair tread or deck plank is a few tens of units; 40 keeps a bucket to a
+/// handful of triangles without exploding small meshes into many buckets.
+const INDEX_MIN_CELL: f32 = 40.0;
+/// Most buckets per axis in [`NavMeshIndex`]. The longest nav mesh in the
+/// corpus (Jangan's west wall, 4376 units) still gets ~34-unit buckets.
+const INDEX_MAX_CELLS: u32 = 128;
 
 /// [`NavEdge::src_cell`]/[`NavEdge::dst_cell`] value meaning "no cell on this
 /// side" — the edge borders the outside of the walkable area.
@@ -41,6 +50,21 @@ pub struct BmsNavMesh {
     /// triangles against the visual box rejected reachable ground. Every nav
     /// query rejects against this box instead.
     pub bounds: (Vec3, Vec3),
+    /// XZ broad phase over [`cells`](Self::cells) and both edge lists, built
+    /// at load. `None` (hand-built test meshes) means "scan everything", which
+    /// gives the same answers more slowly.
+    pub index: Option<NavMeshIndex>,
+}
+
+/// Object-local XZ bucket grids over a nav mesh's triangles and edges, so a
+/// height probe or a step's edge test looks at the few items near it instead
+/// of the whole mesh.
+///
+/// Edge ids are combined: `0..outline_edges.len()` are outline edges, the rest
+/// inline edges offset by the outline count (see [`BmsNavMesh::edge`]).
+pub struct NavMeshIndex {
+    pub triangles: XzBuckets,
+    pub edges: XzBuckets,
 }
 
 pub struct NavVertex {
@@ -149,7 +173,79 @@ impl BmsNavMesh {
                 cells: grid_cells,
             },
             bounds,
+            index: None,
         }
+        .with_index()
+    }
+
+    /// Builds [`index`](Self::index). Called by [`parse`](Self::parse); tests
+    /// that hand-build a mesh call it to exercise the indexed paths.
+    pub fn with_index(mut self) -> Self {
+        let xz = |i: u16| {
+            let p = self.vertices[i as usize].position;
+            Vec2::new(p.x, p.z)
+        };
+        let triangle_boxes: Vec<(Vec2, Vec2)> = self
+            .cells
+            .iter()
+            .map(|cell| {
+                let [a, b, c] = cell.vertices.map(xz);
+                (a.min(b).min(c), a.max(b).max(c))
+            })
+            .collect();
+        let edge_boxes: Vec<(Vec2, Vec2)> = self
+            .outline_edges
+            .iter()
+            .chain(self.inline_edges.iter())
+            .map(|edge| {
+                let (a, b) = (xz(edge.src_vertex), xz(edge.dst_vertex));
+                (a.min(b), a.max(b))
+            })
+            .collect();
+        self.index = Some(NavMeshIndex {
+            triangles: XzBuckets::build(&triangle_boxes, INDEX_MIN_CELL, INDEX_MAX_CELLS),
+            edges: XzBuckets::build(&edge_boxes, INDEX_MIN_CELL, INDEX_MAX_CELLS),
+        });
+        self
+    }
+
+    /// An edge by combined id (see [`NavMeshIndex`]), and whether it is an
+    /// outline edge.
+    pub fn edge(&self, id: u32) -> (&NavEdge, bool) {
+        let id = id as usize;
+        match self.outline_edges.get(id) {
+            Some(edge) => (edge, true),
+            None => (&self.inline_edges[id - self.outline_edges.len()], false),
+        }
+    }
+
+    /// The triangles that may lie under (or over) the object-local XZ point
+    /// `p`: the index's bucket, or every triangle without an index.
+    pub fn cells_under(&self, p: Vec2) -> impl Iterator<Item = &NavCell> + '_ {
+        let (ids, all) = match &self.index {
+            Some(index) => (index.triangles.at(p), None),
+            None => (&[][..], Some(self.cells.iter())),
+        };
+        ids.iter()
+            .map(|&i| &self.cells[i as usize])
+            .chain(all.into_iter().flatten())
+    }
+
+    /// The edges (outline and inline, with an `is_outline` flag) that the
+    /// object-local segment `a`→`b` may cross. May repeat an edge; callers run
+    /// the exact crossing test on each.
+    pub fn edges_near(&self, a: Vec2, b: Vec2) -> impl Iterator<Item = (&NavEdge, bool)> + '_ {
+        let (grid, all) = match &self.index {
+            Some(index) => (Some(index.edges.overlapping(a.min(b), a.max(b))), None),
+            None => (
+                None,
+                Some(0..(self.outline_edges.len() + self.inline_edges.len()) as u32),
+            ),
+        };
+        grid.into_iter()
+            .flatten()
+            .chain(all.into_iter().flatten())
+            .map(|id| self.edge(id))
     }
 
     /// Object-local corner positions of a cell's triangle.

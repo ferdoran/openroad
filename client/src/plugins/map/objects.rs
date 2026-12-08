@@ -47,7 +47,10 @@ pub fn cull_fogged_objects(
     settings: Res<RenderDebugSettings>,
     view: Res<crate::plugins::map::view_range::ViewRange>,
     cameras: Query<(&Transform, &Camera, Has<DistanceFog>), With<Camera3d>>,
-    mut objects: Query<(&GlobalTransform, &mut Visibility), With<MapObject>>,
+    mut objects: Query<
+        (&GlobalTransform, &mut Visibility),
+        (With<MapObject>, Without<CollisionOnly>),
+    >,
 ) {
     if !settings.render_objects {
         return;
@@ -534,6 +537,13 @@ fn object_details<'a>(
     }
 }
 
+/// A map placement spawned only for its collision: a vegetation placement
+/// thinned out by `graphics.objects.nature_density`. It stays hidden — the
+/// fog cull and the render-debug toggle leave it alone — and is not a cursor
+/// target, but its nav mesh blocks movement like any other object's.
+#[derive(Component)]
+pub struct CollisionOnly;
+
 /// Object spawns budgeted per frame, across every region processed this
 /// call. A freshly-loaded region (`TerrainLoadState::LoadedMeshes`) can list
 /// hundreds of objects across its blocks/LOD groups, and spawning them all
@@ -547,7 +557,8 @@ fn object_details<'a>(
 pub(crate) const OBJECT_SPAWNS_PER_FRAME: u32 = 64;
 
 /// Whether the map placement `key` (region id << 16 | uid) of the resource
-/// at `path` spawns, given `graphics.objects.nature_density`. Everything
+/// at `path` is drawn, given `graphics.objects.nature_density` (a thinned one
+/// still spawns hidden for its collision, see [`CollisionOnly`]). Everything
 /// outside `res/nature/` always does. Vegetation is kept for a share
 /// `density` of placements, chosen by a hash of the placement key. That keeps
 /// the choice stable, so the same trees stay away on every visit, and spread
@@ -667,14 +678,16 @@ pub fn load_terrain_objects_system(
                                             let path =
                                                 format!("data://{}", object_details.path.display());
                                             // `graphics.objects.nature_density`: a stable
-                                            // share of vegetation placements is not spawned
-                                            if !keeps_nature_placement(
+                                            // share of vegetation placements is not drawn.
+                                            // It is still spawned, hidden, because its nav
+                                            // mesh is collision the server enforces: a
+                                            // graphics setting must not open walkable
+                                            // gaps the server then rubber-bands.
+                                            let collision_only = !keeps_nature_placement(
                                                 &path,
                                                 obj_key,
                                                 config.graphics.objects.nature_density,
-                                            ) {
-                                                return;
-                                            }
+                                            );
 
                                             // Map objects are placed with a mirroring transform
                                             // (scale.x = -1). Derive whether their meshes need
@@ -682,19 +695,28 @@ pub fn load_terrain_objects_system(
                                             // via the single shared rule (see `needs_winding_reversal`).
                                             //
                                             // The budget is charged here, after the
-                                            // skips above. A thinned vegetation
-                                            // placement or an unknown id never enters
+                                            // skips above. An unknown id never enters
                                             // `spawned`, so it is skipped again on every
                                             // walk of this region. Charged up front,
                                             // those skips used the whole budget every
-                                            // frame once they outnumbered it (`minimal`:
-                                            // 24 a frame, half the vegetation thinned),
-                                            // the region never completed, and most of
-                                            // its objects never spawned.
+                                            // frame once they outnumbered it, the region
+                                            // never completed, and most of its objects
+                                            // never spawned. (Thinned vegetation used to
+                                            // be such a skip too; it now spawns hidden,
+                                            // see `CollisionOnly`.)
                                             budget -= 1;
-                                            let mut object_entity =
-                                                parent.spawn((transform, Visibility::default()));
+                                            let mut object_entity = parent.spawn((
+                                                transform,
+                                                if collision_only {
+                                                    Visibility::Hidden
+                                                } else {
+                                                    Visibility::default()
+                                                },
+                                            ));
                                             spawned.0.insert(obj_key, object_entity.id());
+                                            if collision_only {
+                                                object_entity.insert(CollisionOnly);
+                                            }
                                             if needs_winding_reversal(&trs_matrix) {
                                                 object_entity.insert(MirroredResource);
                                             }
@@ -706,8 +728,11 @@ pub fn load_terrain_objects_system(
                                                         object.uid,
                                                         &object_details.path.display()
                                                     )))
-                                                    .insert(object.clone())
-                                                    .insert(GameCursorTarget::default());
+                                                    .insert(object.clone());
+                                                if !collision_only {
+                                                    object_entity
+                                                        .insert(GameCursorTarget::default());
+                                                }
                                                 let compound_handle: Handle<JMXVCPD> =
                                                     asset_server.load(path);
                                                 object_entity
@@ -721,7 +746,6 @@ pub fn load_terrain_objects_system(
                                                         object_details.path.display()
                                                     )))
                                                     .insert(object.clone())
-                                                    .insert(GameCursorTarget::default())
                                                     // The placement itself anchors its one
                                                     // resource (as characters and dungeon
                                                     // objects do): routing it through
@@ -733,6 +757,10 @@ pub fn load_terrain_objects_system(
                                                     // and despawned with its region. The
                                                     // spawner waits for the load itself.
                                                     .insert(UnloadedResource(resource_handle));
+                                                if !collision_only {
+                                                    object_entity
+                                                        .insert(GameCursorTarget::default());
+                                                }
                                             }
                                         }
                                     });

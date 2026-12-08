@@ -4,11 +4,13 @@ use crate::assets::nvm::map_object::MapObjectList;
 use crate::assets::nvm::nav_cell_quad::NavCellQuadList;
 use crate::assets::nvm::nav_edge_global::NavEdgeGlobalList;
 use crate::assets::nvm::nav_edge_internal::NavEdgeInternalList;
+use crate::assets::nvm::nav_mesh_edge_flag::NavMeshEdgeFlag;
 use crate::assets::nvm::plane_height_map::PlaneHeightMap;
 use crate::assets::nvm::plane_type::PlaneType;
 use crate::assets::nvm::plane_type_map::PlaneTypeMap;
 use crate::assets::nvm::tile_map::TileMap;
 use crate::util::buf_ext::BufExt;
+use crate::util::xz_buckets::XzBuckets;
 use bevy::prelude::*;
 use bevy::reflect::TypePath;
 use std::io::Cursor;
@@ -43,7 +45,17 @@ pub struct JMXVNVM {
     pub height_map: HeightMap,
     pub plane_type_map: PlaneTypeMap,
     pub plane_height_map: PlaneHeightMap,
+
+    /// Region-local XZ broad phase over the *blocked* terrain edges (global
+    /// ids first, then internal ones offset by the global count), built at
+    /// load. A step only tests the edges in the buckets it touches instead of
+    /// every edge in the region. `None` (hand-built meshes) scans all edges.
+    pub blocked_edges: Option<XzBuckets>,
 }
+
+/// Side, in region-local units, of a bucket in [`JMXVNVM::blocked_edges`]:
+/// four 20-unit tiles, so a region is a 24×24 grid.
+const BLOCKED_EDGE_CELL: f32 = 80.0;
 
 /// Size of the fixed trailer: tile map (96×96 × 8 B), height map (97×97 × 4 B),
 /// plane type map and plane height map. Everything before it is
@@ -103,7 +115,7 @@ impl TryFrom<&[u8]> for JMXVNVM {
 
         //EOF
 
-        Ok(Self {
+        let mut nav = Self {
             object_list,
             quad_cell_list,
             global_edge_list,
@@ -112,7 +124,10 @@ impl TryFrom<&[u8]> for JMXVNVM {
             height_map,
             plane_type_map,
             plane_height_map,
-        })
+            blocked_edges: None,
+        };
+        nav.blocked_edges = Some(nav.build_blocked_edge_index());
+        Ok(nav)
     }
 }
 
@@ -136,6 +151,81 @@ const PLANE_CELLS_PER_SIDE: usize = 6;
 const PLANE_CELL_SIZE: f32 = 1920.0 / PLANE_CELLS_PER_SIDE as f32;
 
 impl JMXVNVM {
+    /// Every terrain edge as (flag, region-local line), global edges first —
+    /// the id order [`Self::blocked_edges`] uses.
+    fn edge(&self, id: usize) -> (&NavMeshEdgeFlag, (Vec2, Vec2)) {
+        let globals = &self.global_edge_list.0;
+        match globals.get(id) {
+            Some(edge) => (&edge.flag, edge.line),
+            None => {
+                let edge = &self.internal_edge_list.0[id - globals.len()];
+                (&edge.flag, edge.line)
+            }
+        }
+    }
+
+    fn build_blocked_edge_index(&self) -> XzBuckets {
+        let count = self.global_edge_list.0.len() + self.internal_edge_list.0.len();
+        // Unblocked edges get a non-finite box: their id stays aligned with
+        // `edge`, but they sit in no bucket.
+        let boxes: Vec<(Vec2, Vec2)> = (0..count)
+            .map(|id| {
+                let (flag, (a, b)) = self.edge(id);
+                if flag.is_blocked() {
+                    (a.min(b), a.max(b))
+                } else {
+                    (Vec2::NAN, Vec2::NAN)
+                }
+            })
+            .collect();
+        XzBuckets::build(&boxes, BLOCKED_EDGE_CELL, 64)
+    }
+
+    /// The blocked terrain edges whose box may overlap region-local
+    /// `min..max`, as (flag, line). Without an index, every edge (blocked or
+    /// not — callers check the flag).
+    pub fn blocked_edges_near(
+        &self,
+        min: Vec2,
+        max: Vec2,
+    ) -> impl Iterator<Item = (&NavMeshEdgeFlag, (Vec2, Vec2))> + '_ {
+        let count = self.global_edge_list.0.len() + self.internal_edge_list.0.len();
+        let (grid, all) = match &self.blocked_edges {
+            Some(grid) => (Some(grid.overlapping(min, max)), None),
+            None => (None, Some(0..count as u32)),
+        };
+        grid.into_iter()
+            .flatten()
+            .chain(all.into_iter().flatten())
+            .map(|id| self.edge(id as usize))
+    }
+
+    /// Index of the quad cell containing a region-local position.
+    ///
+    /// Looks the 20-unit tile up in the [`TileMap`] first — every tile names
+    /// the quad cell it belongs to, so this is O(1) — and confirms it against
+    /// the cell's rectangle. Falls back to scanning the cells when the tile
+    /// map is absent or disagrees (a position on the region's far border).
+    pub fn cell_at(&self, local: Vec2) -> Option<usize> {
+        let cells = &self.quad_cell_list.items;
+        if let Some(id) = self.tile_map.cell_id_at(local) {
+            if cells
+                .get(id as usize)
+                .is_some_and(|cell| cell.rectangle.contains(local))
+            {
+                return Some(id as usize);
+            }
+        }
+        self.quad_cell_list.cell_at(local)
+    }
+
+    /// Whether a region-local position is inside walkable space; see
+    /// [`NavCellQuadList::is_walkable_at`] for why a miss counts as walkable.
+    pub fn is_walkable_at(&self, local: Vec2) -> bool {
+        self.cell_at(local)
+            .is_none_or(|index| index < self.quad_cell_list.open_cell_count.max(0) as usize)
+    }
+
     /// Index into the 6x6 plane maps for a region-local (x, z) in [0, 1920].
     fn plane_index(x: f32, z: f32) -> usize {
         let last = PLANE_CELLS_PER_SIDE - 1;
@@ -205,6 +295,7 @@ mod tests {
                 plane_height;
                 PLANE_CELLS_PER_SIDE * PLANE_CELLS_PER_SIDE
             ]),
+            blocked_edges: None,
         }
     }
 
@@ -237,6 +328,41 @@ mod tests {
         assert_eq!(JMXVNVM::plane_index(1919.0, 1919.0), 35);
         // Clamps a position exactly on / past the far border into the last cell.
         assert_eq!(JMXVNVM::plane_index(1920.0, 1920.0), 35);
+    }
+
+    /// The tile map names each tile's quad cell, so the lookup goes straight
+    /// to it; where it disagrees with the cell rectangles, the scan wins.
+    #[test]
+    fn cell_lookup_uses_the_tile_map_and_falls_back_to_the_scan() {
+        use crate::assets::nvm::nav_cell_quad::{NavCellQuad, ObjectIndices};
+        use crate::assets::nvm::tile_map::{Tile, TileMap};
+
+        let cell = |min: Vec2, max: Vec2| NavCellQuad {
+            rectangle: Rect { min, max },
+            object_indices: ObjectIndices(Vec::new()),
+        };
+        let mut nvm = nvm_with_plane(0.0, PlaneType::None, 0.0);
+        nvm.quad_cell_list = NavCellQuadList {
+            items: vec![
+                cell(Vec2::ZERO, Vec2::new(960.0, 1920.0)),
+                cell(Vec2::new(960.0, 0.0), Vec2::splat(1920.0)),
+            ],
+            open_cell_count: 1,
+        };
+        // Tiles in the right half name cell 1; one tile lies about it.
+        nvm.tile_map = TileMap(
+            (0..96 * 96)
+                .map(|i| Tile::new(if i % 96 >= 48 { 1 } else { 0 }))
+                .collect(),
+        );
+        nvm.tile_map.0[0] = Tile::new(1);
+
+        assert_eq!(nvm.cell_at(Vec2::new(1500.0, 100.0)), Some(1));
+        assert!(!nvm.is_walkable_at(Vec2::new(1500.0, 100.0)));
+        assert_eq!(nvm.cell_at(Vec2::new(100.0, 100.0)), Some(0));
+        // Tile 0 points at cell 1, whose rectangle does not hold the point.
+        assert_eq!(nvm.cell_at(Vec2::new(5.0, 5.0)), Some(0));
+        assert!(nvm.is_walkable_at(Vec2::new(5.0, 5.0)));
     }
 
     /// Empty object/cell/edge prefix: the variable-length part of a navmesh
