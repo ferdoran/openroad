@@ -20,8 +20,8 @@ build on a push or a pull request, and no status check is required to merge, so 
 is local and it is `make ci`:
 
 ```
-make ci   # check-target-dir + fmt-check + warnings + opcodes + re-tools
-          # + reference-data + deny + test + build
+make ci   # check-target-dir + fmt-check + warnings (builds the workspace)
+          # + opcodes + re-tools + reference-data + deny + test
 ```
 
 Run it before opening a PR, on the toolchain `rust-toolchain.toml` pins (currently **stable**).

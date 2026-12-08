@@ -1,11 +1,10 @@
 # CLAUDE.md
 
-Guidance for Claude Code (claude.ai/code) and other coding agents lives in
-[`AGENTS.md`](AGENTS.md) — priorities, project context, the commands, the licence
-classes for external sources, what must not enter the repository, and the safety
-rules for SRO-scene files.
+Agent guidance lives in [`AGENTS.md`](AGENTS.md), imported here so it is loaded with no
+extra read:
 
-Human contributor rules (the `make ci` gate, ground rules, licence table,
-publication policy) are in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+@AGENTS.md
 
-Read both before making changes.
+[`CONTRIBUTING.md`](CONTRIBUTING.md) holds the human contributor rules (the `make ci`
+gate, ground rules, publication policy). AGENTS.md already carries what an agent needs from
+it; open it only for the full rationale.

@@ -12,25 +12,14 @@
   `water_hq.wesl` both open with why the water is a `StandardMaterial` extension rather than a
   standalone material, and what each of its three visual tricks is doing.
 
-## Reference doctrine (ADR 0009 — clone, not replica)
-- OpenRoad is a **clone** of the v1.188 client, not a byte-for-byte replica. The original
-  client and the user's own PK2/vSRO data are the **default reference and tie-breaker** —
-  that is what stops us inventing numbers.
-- A **deliberate deviation with a stated rationale** (modern rendering, UX, accessibility,
-  cross-platform portability, testability) is legitimate and wanted. The defect is an
-  **unsourced, unexplained magic number**, not a deviation as such: every value must have
-  either its origin (which data file or measurement it came from) or its rationale written down.
-- Non-negotiable regardless: wire compatibility with a real vSRO server, and the Safety
-  rules below.
-
 ## Project Context
-- OpenRoad is a **clone** of the Silkroad Online client, **not a 1:1 replica**. The original
-  v1.188 client and the user's own PK2 data are the default reference and the tie-breaker when
-  there is no reason to deviate, but building something more modern and simply better (data
-  structures, architecture, rendering, UX) is wanted, not a defect. A deliberate improvement is
-  legitimate; an unsourced, unexplained magic number is not. State either a value's origin or
-  its rationale — and when a change departs from the original on purpose, say so and why in one
-  line in the PR body.
+- **Clone, not replica (ADR 0009).** The original v1.188 client and the user's own PK2/vSRO
+  data are the default reference and the tie-breaker. A deliberate, stated improvement
+  (rendering, UX, accessibility, portability, testability, data structures) is wanted; the
+  defect is an **unsourced, unexplained magic number**. Every value needs its origin (which
+  data file or measurement) or its rationale, and a deliberate departure from the original
+  gets one line in the PR body. Wire compatibility with a real vSRO server and the Safety
+  rules below are non-negotiable.
 - This is a Rust workspace; the toolchain is pinned by `rust-toolchain.toml` (currently stable).
 - The primary client lives in `client/`.
 - PK2 reading is implemented in `bevy_pk2/`.
@@ -52,6 +41,21 @@
   the *whole* nested tuple fail the trait, and the error names no type at all). Before merging
   a change that touches systems, resources or a plugin registry, run the 40-second smoke:
   `NETCHECK=1 cargo run -p client` (add `NETCHECK_ACTIONS=1` for the action path).
+
+## Build and test loop
+A cold build of this workspace is long (about 20 min for `make ci` on 4 cores), and every
+extra cargo invocation with different flags or features can mean another full Bevy build.
+- While iterating, compile and test only what you touched: `cargo test -p <crate> <filter>`
+  (client tests in `plugins/`, `net/` and `scenes/` live in the binary's harness:
+  `cargo test -p client --bin client <filter>`). `cargo check` is fine for a quick type check,
+  but its output is not reused by `cargo build`/`cargo test`, so do not alternate the two.
+- Run `make ci` **once**, before opening the PR, not after every edit. If it fails, re-run
+  only the failing step (`make warnings`, `make test`, …) while fixing.
+- Do not add `--release`, `--all-features` or extra feature flags to routine runs: each
+  combination is a separate full build of Bevy.
+- A dev-dependency must not add features to a crate Bevy also uses (see the `gltf`
+  dev-dependency in `tools/Cargo.toml`): it makes `cargo test` and `cargo build` resolve
+  different feature sets, and every switch between them rebuilds all of Bevy.
 
 ## Documentation
 - Update `README.md` and `docs/*.md` when behavior or workflows change.
@@ -79,7 +83,7 @@
 | **Same-owner workspace** | sibling `sro-rs-client` docs, scripts, stub server | Adopt freely (verify headers when porting code) |
 | **Proprietary** | "Silkroad Origin" mobile remake data | Static inspection of a user-supplied install only; never redistribute, never commit; **not** v1.188 ground truth |
 
-- Same table in `CONTRIBUTING.md`, which is the source of truth for source classes.
+- `CONTRIBUTING.md` is the source of truth for this table; keep the two in step.
 - The two easy mistakes: **AGPL-3.0** sources are observed, never ported; **no license**
   sources are all-rights-reserved — learn facts and field layouts, never copy code or text.
 

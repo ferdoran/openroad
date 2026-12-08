@@ -10,10 +10,8 @@
 
 ## Definition of Done
 
-- [ ] `cargo fmt --all` — no diff
-- [ ] `make warnings` green (warning policy: no warnings except unread SRO data fields)
-- [ ] `cargo test --workspace` green
-- [ ] `cargo build --package client` succeeds
+- [ ] `make ci` green (fmt, workspace build + warning policy, opcode ledger, script tests,
+      supply chain, `cargo test --workspace`)
 - [ ] Visual/gameplay change verified in a scene (`make run <scene>`) — or n/a
 - [ ] Docs updated where behavior/formats/protocol changed (`docs/`, `docs/formats/`, `docs/net-*.md`)
 - [ ] No SRO assets added, linked, or committed; no credentials in dumps/docs

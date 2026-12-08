@@ -64,11 +64,11 @@ help:
 	@echo "  test            Run workspace tests"
 	@echo "  fmt             Format all workspace crates"
 	@echo "  clippy          Clippy (all targets, all features)"
-	@echo "  warnings        Reject Rust warnings except unread struct fields"
+	@echo "  warnings        Build the workspace and reject Rust warnings except unread struct fields"
 	@echo "  opcodes         Check the opcode ledger against the packets! macro"
 	@echo "  reference-data  Check textdata column indices against SR_Db2Media (SRO_REFS_PATH)"
 	@echo "  deny            Supply-chain gate: licences/advisories (needs cargo-deny)"
-	@echo "  ci              Full local gate: check-target-dir + fmt-check + warnings + opcodes + re-tools + reference-data + deny + test + build"
+	@echo "  ci              Full local gate: check-target-dir + fmt-check + warnings (= the build) + opcodes + re-tools + reference-data + deny + test"
 	@echo "  clean           Cargo clean"
 	@echo ""
 	@echo "Tools:"
@@ -280,7 +280,10 @@ warnings:
 # The full local quality gate — run this before pushing. There is no CI service:
 # this repo deliberately has no GitHub Actions, so these checks are the gate.
 
-ci: check-target-dir fmt-check warnings opcodes re-tools reference-data deny test build
+# No separate `build` step: `warnings` runs `cargo build --workspace` and reads its
+# diagnostics, so it is the build (scripts/check_warnings.py explains why it is not
+# `cargo check`).
+ci: check-target-dir fmt-check warnings opcodes re-tools reference-data deny test
 
 # Supply-chain gate: licences, advisories, wildcard versions, source registries
 # (deny.toml). Skips with a notice when cargo-deny is absent, the same way the

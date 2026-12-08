@@ -9,6 +9,49 @@ license.workspace = true
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+# `test = false` on binaries that hold no `#[test]`: `cargo test` otherwise compiles a
+# test-harness copy of each one and links all of Bevy into it, to run zero tests.
+# Drop the flag from a binary the moment it gains a test, or that test never runs.
+[[bin]]
+name = "brp_perf"
+test = false
+
+[[bin]]
+name = "ddj"
+test = false
+
+[[bin]]
+name = "dungeon_scan"
+test = false
+
+[[bin]]
+name = "efp_dump"
+test = false
+
+[[bin]]
+name = "efp_scan"
+test = false
+
+[[bin]]
+name = "gen_foliage_cards"
+test = false
+
+[[bin]]
+name = "gen_water_normal"
+test = false
+
+[[bin]]
+name = "intro_convert"
+test = false
+
+[[bin]]
+name = "pk2_unpack"
+test = false
+
+[[bin]]
+name = "play"
+test = false
+
 [dependencies]
 regex = "1"
 lazy_static = "1"
@@ -27,4 +70,21 @@ gltf-json = { version = "1.4", features = ["names", "extras"] }
 fbxcel = { version = "0.9", features = ["writer", "tree"] }
 
 [dev-dependencies]
-gltf = "1.4"
+# Exactly bevy_gltf's feature set, default features off. A dev-dependency that adds
+# features to a crate Bevy also uses gives `cargo test` and `cargo build` different
+# feature sets, and cargo then compiles all of Bevy twice (measured: +6 min on a cold
+# `make ci`, 4 cores). Keep this list in step with bevy_gltf's when Bevy is upgraded.
+gltf = { version = "1.4", default-features = false, features = [
+    "KHR_lights_punctual",
+    "KHR_materials_transmission",
+    "KHR_materials_ior",
+    "KHR_materials_specular",
+    "KHR_materials_volume",
+    "KHR_materials_unlit",
+    "KHR_materials_emissive_strength",
+    "KHR_texture_transform",
+    "extras",
+    "extensions",
+    "names",
+    "utils",
+] }
