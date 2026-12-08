@@ -76,7 +76,14 @@ case "$LAST" in *safe-analyze*) ok T2c "image is the only executable named ($LAS
 echo "== T3 original untouched, staged copy non-writable =="
 [ "$(shasum -a 256 < "$SAMPLE")" = "$SAMPLE_SUM_BEFORE" ] && ok T3a "original unmodified" || bad T3a "original changed"
 STAGED="$(find "${OPENROAD_QUARANTINE_DIR}" -name "$(basename "$SAMPLE")" -type f 2>/dev/null | head -1)"
-if [ -n "$STAGED" ] && [ ! -w "$STAGED" ]; then ok T3b "staged copy is chmod a-w"; else bad T3b "staged copy missing or writable: ${STAGED:-none}"; fi
+# Check the mode bits, not `[ -w ]`: root may write any file whatever its mode, so
+# `-w` is always true when the suite runs as root (cloud agent sessions do), which
+# failed this test regardless of what safe-analyze did.
+STAGED_MODE="$( [ -n "$STAGED" ] && ls -l "$STAGED" | cut -c1-10 )"
+case "$STAGED_MODE" in
+  ""|*w*) bad T3b "staged copy missing or writable: ${STAGED:-none} ${STAGED_MODE}" ;;
+  *)      ok T3b "staged copy is chmod a-w ($STAGED_MODE)" ;;
+esac
 
 echo "== T4 nothing written outside the quarantine dir =="
 STRAY="$(find "$TMP" -newer "$FAKE_LOG" -type f 2>/dev/null | grep -v "^${OPENROAD_QUARANTINE_DIR}" | grep -v "${TMP}/run.out" | grep -v "$FAKE_LOG")"

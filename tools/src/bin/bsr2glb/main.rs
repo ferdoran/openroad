@@ -295,11 +295,16 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{target}: conversion failed: {e}"));
             let glb_bytes = &outputs[0].1;
             check_fbx(&target, &outputs[1].1);
-            let (document, buffers, _images) = ::gltf::import_slice(glb_bytes)
+            // `Gltf::from_slice` rather than `gltf::import_slice`: the latter needs
+            // gltf's `import` feature, which turns on extra `image` features and so
+            // splits the dependency graph between `cargo test` and `cargo build` —
+            // every switch between the two then recompiles all of Bevy. Only the
+            // GLB's own BIN chunk is checked here, which `from_slice` exposes as `blob`.
+            let ::gltf::Gltf { document, blob } = ::gltf::Gltf::from_slice(glb_bytes)
                 .unwrap_or_else(|e| panic!("{target}: glTF re-import failed: {e}"));
 
             assert!(document.meshes().len() > 0, "{target}: no meshes exported");
-            let bin = &buffers[0];
+            let bin = blob.as_deref().expect("GLB carries a BIN chunk");
             for accessor in document.accessors() {
                 let view = accessor.view().expect("no sparse accessors are emitted");
                 let end = view.offset() + view.length();

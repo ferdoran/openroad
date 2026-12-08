@@ -7,6 +7,13 @@ repository.workspace = true
 description = "Standalone GUI launcher for the OpenRoad client."
 license.workspace = true
 
+# `test = false` on binaries that hold no `#[test]`: `cargo test` otherwise compiles a
+# test-harness copy of each one and links all of Bevy into it, to run zero tests.
+# Drop the flag from a binary the moment it gains a test, or that test never runs.
+[[bin]]
+name = "launcher"
+test = false
+
 [dependencies]
 bevy = { workspace = true }
 bevy_pk2 = { path = "../bevy_pk2" }
