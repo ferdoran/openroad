@@ -1,7 +1,9 @@
 use std::f32::consts::PI;
 use std::time::Duration;
 
+use bevy::camera::primitives::Aabb;
 use bevy::picking::hover::Hovered;
+use bevy::picking::mesh_picking::ray_cast::RayCastBackfaces;
 use bevy::prelude::*;
 use bevy::ui::{InteractionDisabled, Overflow, Pressed};
 use bevy::ui_widgets::Activate;
@@ -15,6 +17,9 @@ use crate::assets::textdata::leveldata::max_hp_or_mp;
 use crate::assets::FontAssets;
 use crate::net::connection::SilkroadConnection;
 use crate::plugins::camera::CinematicCamera2;
+use crate::plugins::cursor::interactions::entity_select::{
+    merged_subtree_bounds, HitProxyVolume, HIT_PROXY_MIN_EXTENT, HIT_PROXY_PADDING,
+};
 use crate::plugins::dynamic_resource_loader::{
     AttachmentShine, MirroredResource, PendingItemAttachment, PreferredAnimationGroup,
     UnloadedResource,
@@ -484,27 +489,65 @@ pub(super) fn attach_equipment(
     }
 }
 
-/// The preview meshes spawn asynchronously once their resources load, so
-/// each frame any untagged mesh below a character root is made pickable
-/// (the raycast backend only tests `Pickable` entities).
-pub fn tag_pickable_meshes(
-    roots: Query<Entity, With<SelectableCharacterV2>>,
+/// Hidden click volume on a preview, and how many mesh AABBs it was built
+/// from — rebuilt when more meshes stream in (body, then equipment).
+#[derive(Component)]
+pub struct PreviewHitProxy {
+    sources: usize,
+}
+
+/// Give every character preview an invisible click volume sized from its
+/// meshes' merged AABBs, the same recipe the world uses for entity clicks
+/// (`entity_select::maintain_hit_proxies`).
+///
+/// The previews used to be picked by raycasting their actual triangles. That
+/// needs the vertex data on the CPU, and skinned meshes are RENDER_WORLD-only
+/// (see `SpawnResource`), so their CPU copy is gone after the GPU upload and a
+/// triangle raycast would silently miss. The volume also matches the animated
+/// silhouette better than the bind pose the raycast tested against. Picking
+/// events on the volume bubble up to the root's `Hovered` and its
+/// `on_character_clicked` observer like mesh hits did.
+///
+/// Walks every preview's subtree each frame: there are at most a handful of
+/// previews, so this costs nothing worth tracking `Added<Aabb>` for.
+#[allow(clippy::type_complexity)]
+pub fn maintain_preview_hit_proxies(
+    roots: Query<(Entity, &GlobalTransform, Option<&PreviewHitProxy>), With<SelectableCharacterV2>>,
     children: Query<&Children>,
-    untagged: Query<(), (With<Mesh3d>, Without<Pickable>)>,
+    volumes: Query<(), With<HitProxyVolume>>,
+    aabbs: Query<(&Aabb, &GlobalTransform)>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut unit_cube: Local<Option<Handle<Mesh>>>,
     mut commands: Commands,
 ) {
-    for root in roots.iter() {
-        for entity in children.iter_descendants(root) {
-            if untagged.contains(entity) {
-                // RayCastBackfaces: the previews are mirrored (scale.x = -1)
-                // with pre-reversed winding, so face orientation in mesh
-                // space is unreliable for the raycast's backface culling —
-                // accept hits from both sides.
-                commands
-                    .entity(entity)
-                    .insert((Pickable::default(), RayCastBackfaces));
+    for (root, root_gt, proxy) in roots.iter() {
+        let (sources, min, max) = merged_subtree_bounds(root, root_gt, &children, &volumes, &aabbs);
+        if sources == 0 || proxy.is_some_and(|p| p.sources == sources) {
+            continue;
+        }
+        for child in children.iter_descendants(root) {
+            if volumes.contains(child) {
+                commands.entity(child).despawn();
             }
         }
+        let unit_cube = unit_cube
+            .get_or_insert_with(|| meshes.add(Cuboid::new(1.0, 1.0, 1.0)))
+            .clone();
+        let size = ((max - min) * HIT_PROXY_PADDING).max(Vec3::splat(HIT_PROXY_MIN_EXTENT));
+        let center = (min + max) / 2.0;
+        commands.entity(root).insert(PreviewHitProxy { sources });
+        commands.entity(root).with_children(|parent| {
+            parent.spawn((
+                HitProxyVolume,
+                Mesh3d(unit_cube),
+                Transform::from_translation(center).with_scale(size),
+                Pickable::default(),
+                // The previews are mirrored (scale.x = -1), which turns the
+                // cube inside out for the raycast's backface culling.
+                RayCastBackfaces,
+                Visibility::Hidden,
+            ));
+        });
     }
 }
 

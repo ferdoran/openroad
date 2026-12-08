@@ -3,7 +3,6 @@ use std::f32::consts::TAU;
 use crate::plugins::map::assets::MapsAssets;
 use crate::GameState;
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, MeshVertexBufferLayoutRef, PrimitiveTopology};
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
@@ -195,21 +194,14 @@ pub fn setup(
     mut meshes: ResMut<Assets<Mesh>>,
     mut cloud_materials: ResMut<Assets<CloudMaterial>>,
     mut sky_materials: ResMut<Assets<SkyGradientMaterial>>,
-    mut images: ResMut<Assets<Image>>,
     maps_assets: Res<MapsAssets>,
 ) {
-    // Cloud textures scroll via a moving UV offset, so they need to wrap at the edges
-    // instead of the default clamp-to-edge, or the animation would streak once it
-    // moves past the [0, 1] range.
-    for handle in [&maps_assets.cloud_layer_1, &maps_assets.cloud_layer_2] {
-        if let Some(mut image) = images.get_mut(handle) {
-            image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
-                address_mode_u: ImageAddressMode::Repeat,
-                address_mode_v: ImageAddressMode::Repeat,
-                ..default()
-            });
-        }
-    }
+    // Cloud textures scroll via a moving UV offset and must wrap at the edges.
+    // They get that from the app-wide default sampler (`ImagePlugin` in
+    // main.rs is Repeat on every axis). Don't patch `image.sampler` here: the
+    // DDJ loader makes them RENDER_WORLD-only, they are long uploaded by the
+    // time the game state starts, and a re-extraction of a RENDER_WORLD image
+    // whose data is gone is refused — the change would only log an error.
 
     // sky
     let skybox_material = sky_materials.add(SkyGradientMaterial {
