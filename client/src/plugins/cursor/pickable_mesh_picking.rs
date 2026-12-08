@@ -19,7 +19,6 @@
 
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::RenderLayers;
-use bevy::math::bounding::Aabb3d;
 use bevy::math::{Affine3A, FloatOrd};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::picking::backend::ray::RayMap;
@@ -30,6 +29,7 @@ use bevy::picking::mesh_picking::ray_cast::{
 use bevy::picking::mesh_picking::MeshPickingCamera;
 use bevy::picking::PickingSystems;
 use bevy::prelude::*;
+use bevy::shape::Aabb3d;
 
 pub struct PickableMeshPickingPlugin;
 
