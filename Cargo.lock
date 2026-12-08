@@ -1843,7 +1843,7 @@ dependencies = [
 
 [[package]]
 name = "bevy_pk2"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "bevy",
  "byteorder",
@@ -2809,7 +2809,7 @@ dependencies = [
 
 [[package]]
 name = "client"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bevy",
@@ -5673,7 +5673,7 @@ dependencies = [
 
 [[package]]
 name = "launcher"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "bevy",
  "bevy_pk2",
@@ -6966,7 +6966,7 @@ dependencies = [
 
 [[package]]
 name = "packets"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "bevy",
  "byteorder",
@@ -8580,7 +8580,7 @@ dependencies = [
 
 [[package]]
 name = "sro_macro"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "byteorder",
  "bytes",
@@ -8589,7 +8589,7 @@ dependencies = [
 
 [[package]]
 name = "sro_macro_derive"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "darling",
  "proc-macro-error",
@@ -9100,7 +9100,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tools"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "bevy",
  "bevy_pk2",
