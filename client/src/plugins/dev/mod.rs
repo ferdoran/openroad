@@ -308,4 +308,191 @@ mod test {
         // Tab (the mode switch) stays ungated and must not be in the list
         assert!(!DEV_HOTKEY_COLLISIONS.contains(&KeyCode::Tab));
     }
+
+    /// Resources defined under `plugins/dev/` that [`DevPlugin`] registers
+    /// *outside* the `dev_tools` gate, and that shipping code may therefore
+    /// read as a plain `Res<_>`. Every other dev-defined resource exists only
+    /// with `dev_tools: true`.
+    ///
+    /// Adding a name here is a claim that the resource is registered with
+    /// `dev_tools: false`: add a matching `contains_resource` line to
+    /// [`ungated_dev_resources_exist_in_the_shipped_config`], which checks it.
+    const UNGATED_DEV_RESOURCES: [&str; 3] =
+        ["DevConfig", "DevWindowsVisible", "RenderDebugSettings"];
+
+    /// The other half of the allowlist above: with `config.example.yaml` as it
+    /// ships (`dev_tools: false`), `DevPlugin` must still register every
+    /// resource on the allowlist. Without this, the list could name a resource
+    /// that has quietly moved behind the gate, and the source scan below would
+    /// wave its shipping readers through.
+    #[test]
+    fn ungated_dev_resources_exist_in_the_shipped_config() {
+        let example = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../config.example")
+            .to_str()
+            .expect("the example path is utf-8")
+            .to_string();
+        let config = ClientConfig::from_file(&example).expect("config.example.yaml loads");
+        assert!(
+            !config.dev_tools,
+            "config.example.yaml must ship with dev_tools: false"
+        );
+
+        let mut app = App::new();
+        // What `FpsOverlayPlugin` (also ungated) needs to build headless.
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<bevy::shader::Shader>();
+        app.insert_resource(config);
+        app.add_plugins(DevPlugin);
+        let world = app.world();
+        assert!(world.contains_resource::<DevConfig>());
+        assert!(world.contains_resource::<DevWindowsVisible>());
+        assert!(world.contains_resource::<render_debug::RenderDebugSettings>());
+    }
+
+    /// Shipping code must not need a resource that only the `dev_tools` half
+    /// of [`DevPlugin`] registers.
+    ///
+    /// Bevy does not skip a system whose `Res`/`ResMut` is missing: parameter
+    /// validation fails and the schedule panics, so one such read kills the
+    /// shipped default config on the first frame. That is exactly how
+    /// `RenderDebugSettings` crashed the client while it lived behind the gate
+    /// (see `RenderControlsPlugin`). `make ci` never starts the app, so this
+    /// guards it at the source level instead:
+    ///
+    /// 1. every `#[derive(.. Resource ..)]` type defined under `plugins/dev/`
+    ///    that is not on [`UNGATED_DEV_RESOURCES`] is dev-only;
+    /// 2. no file outside `plugins/dev/` may read a dev-only resource in a
+    ///    form that panics when it is absent: `Res<T>`, `ResMut<T>`,
+    ///    `.resource::<T>()`, `.resource_mut::<T>()` or the
+    ///    `resource_changed::<T>` run condition.
+    ///
+    /// `Option<Res<T>>` is the sanctioned way for shipping code to peek at a
+    /// dev-only resource and is allowed. The fix for a failure is either that,
+    /// or moving the resource's registration out of the gate (and onto the
+    /// allowlist) the way `RenderControlsPlugin` did.
+    #[test]
+    fn shipping_code_does_not_require_dev_only_resources() {
+        use std::path::{Path, PathBuf};
+
+        fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("source dir is readable") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    rust_files(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        /// Code only: drops `//` comments and all whitespace, so `Res<'w, T>`
+        /// and `Res< T >` compare equal to their compact forms.
+        fn code_without_comments(line: &str) -> String {
+            let code = line.split("//").next().unwrap_or("");
+            code.chars().filter(|c| !c.is_whitespace()).collect()
+        }
+
+        let src = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src");
+        let dev_dir = src.join("plugins").join("dev");
+
+        // 1. resource types defined in the dev module
+        let mut dev_files = Vec::new();
+        rust_files(&dev_dir, &mut dev_files);
+        let mut dev_only = Vec::new();
+        for file in &dev_files {
+            let text = std::fs::read_to_string(file).expect("dev source is readable");
+            let mut lines = text.lines();
+            while let Some(line) = lines.next() {
+                let line = line.trim();
+                let is_resource_derive = line.starts_with("#[derive(")
+                    && line
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .any(|token| token == "Resource");
+                if !is_resource_derive {
+                    continue;
+                }
+                let name = lines
+                    .by_ref()
+                    .map(str::trim)
+                    .find_map(|l| {
+                        let rest = l
+                            .strip_prefix("pub ")
+                            .or_else(|| l.strip_prefix("pub(crate) "))
+                            .unwrap_or(l);
+                        rest.strip_prefix("struct ")
+                            .or_else(|| rest.strip_prefix("enum "))
+                    })
+                    .and_then(|rest| {
+                        rest.split(|c: char| !c.is_alphanumeric() && c != '_')
+                            .next()
+                    })
+                    .expect("a Resource derive is followed by its type")
+                    .to_string();
+                if !UNGATED_DEV_RESOURCES.contains(&name.as_str()) {
+                    dev_only.push(name);
+                }
+            }
+        }
+        // Precondition: the scan really finds the gated resources, or the
+        // check below would pass vacuously.
+        for known in ["CosSpawnerState", "GmCommandsState", "SheenDebug"] {
+            assert!(
+                dev_only.iter().any(|name| name == known),
+                "scan missed {known}"
+            );
+        }
+
+        // 2. no hard reads of them outside the dev module
+        let mut shipping_files = Vec::new();
+        rust_files(&src, &mut shipping_files);
+        shipping_files.retain(|path| !path.starts_with(&dev_dir));
+        let mut offences = Vec::new();
+        for file in &shipping_files {
+            let text = std::fs::read_to_string(file).expect("source is readable");
+            for (number, line) in text.lines().enumerate() {
+                let code = code_without_comments(line);
+                for name in &dev_only {
+                    let hard_reads = [
+                        format!("Res<{name}>"),
+                        format!("ResMut<{name}>"),
+                        format!("Res<'w,{name}>"),
+                        format!("ResMut<'w,{name}>"),
+                        format!("resource::<{name}>"),
+                        format!("resource_mut::<{name}>"),
+                        format!("resource_changed::<{name}>"),
+                    ];
+                    let soft_reads = [
+                        format!("Option<Res<{name}>>"),
+                        format!("Option<ResMut<{name}>>"),
+                        format!("Option<Res<'w,{name}>>"),
+                        format!("Option<ResMut<'w,{name}>>"),
+                    ];
+                    let hard = hard_reads
+                        .iter()
+                        .map(|needle| code.matches(needle.as_str()).count())
+                        .sum::<usize>();
+                    let soft = soft_reads
+                        .iter()
+                        .map(|needle| code.matches(needle.as_str()).count())
+                        .sum::<usize>();
+                    if hard > soft {
+                        offences.push(format!(
+                            "{}:{}: {name}",
+                            file.strip_prefix(&src).unwrap_or(file).display(),
+                            number + 1
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            offences.is_empty(),
+            "shipping code requires resources that only exist with `dev_tools: true` \
+             (the shipped config.example.yaml has it off, so the client would panic \
+             on startup). Read them as Option<Res<_>> or register them outside the \
+             dev_tools gate and add them to UNGATED_DEV_RESOURCES:\n{}",
+            offences.join("\n")
+        );
+    }
 }
