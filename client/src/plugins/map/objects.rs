@@ -780,6 +780,8 @@ pub fn rearm_object_passes_on_region_unload(
             With<Terrain>,
             With<TerrainObjectData>,
             Without<TerrainLoadState>,
+            // its objects are going, not coming back
+            Without<crate::plugins::map::terrain::RegionUnloading>,
         ),
     >,
 ) {
@@ -924,6 +926,35 @@ mod tests {
         app.update();
 
         assert!(app.world().get::<TerrainLoadState>(bare).is_none());
+    }
+
+    /// A region that is itself being torn down must not be re-armed: its
+    /// object pass would respawn props into a subtree that is going away.
+    #[test]
+    fn an_unloading_region_is_not_re_armed() {
+        let mut app = App::new();
+        app.add_systems(Update, rearm_object_passes_on_region_unload);
+
+        let gone = app
+            .world_mut()
+            .spawn((
+                Terrain(TerrainId::from_x_z(1, 1)),
+                TerrainObjectData(Handle::default()),
+            ))
+            .id();
+        let leaving = app
+            .world_mut()
+            .spawn((
+                Terrain(TerrainId::from_x_z(2, 1)),
+                TerrainObjectData(Handle::default()),
+                crate::plugins::map::terrain::RegionUnloading,
+            ))
+            .id();
+
+        app.world_mut().entity_mut(gone).despawn();
+        app.update();
+
+        assert!(app.world().get::<TerrainLoadState>(leaving).is_none());
     }
 
     /// `SpawnedMapObjects` is keyed globally and self-heals by entity liveness,

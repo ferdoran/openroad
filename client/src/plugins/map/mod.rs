@@ -115,6 +115,13 @@ impl Plugin for MapPlugin {
                         crate::plugins::dungeon::ActiveDungeon,
                     >)),
             )
+            // Ungated, unlike the streamer: a region whose teardown has
+            // started finishes even if the camera stops or a dungeon opens.
+            .add_systems(
+                Update,
+                terrain::drain_unloading_regions
+                    .run_if(any_with_component::<terrain::RegionUnloading>),
+            )
             .add_systems(
                 Update,
                 generate_water_normal_mips.run_if(resource_exists::<WaterNormalMapImage>),

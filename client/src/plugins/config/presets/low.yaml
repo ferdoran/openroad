@@ -44,6 +44,7 @@ graphics:
     # the cost of later pop-in
     region_builds_per_frame: 1
     region_unloads_per_frame: 1
+    region_teardown_entities_per_frame: 256
     object_spawns_per_frame: 32
     resource_spawns_per_frame: 8
   depth_prepass: false
