@@ -29,6 +29,8 @@ use crate::plugins::world_origin::WorldOrigin;
 use crate::util::mesh::needs_winding_reversal;
 use crate::util::region::RegionIdExt;
 
+#[cfg(test)]
+mod crossing_bench;
 pub mod render;
 pub mod rendering;
 
@@ -291,17 +293,89 @@ pub fn preload_terrain_region(
     }
 }
 
-/// Region despawns budgeted per frame. Crossing a region boundary can flag a
-/// whole ring/row of regions out-of-range at once, and `despawn()` recursively
-/// tears down each one's entire mesh/object/compound subtree — unthrottled,
-/// this was half of the ~208ms region-crossing hitch measured live (the
-/// other half was the mirrored unbudgeted spawn burst, see
-/// `OBJECT_SPAWNS_PER_FRAME` in `objects.rs`), documented in
-/// `docs/perf-remote.md`. `out_of_range` is recomputed fresh from the
-/// camera's position every time this system runs, so a region that misses
-/// its budget this frame is simply re-evaluated (and despawned once budget
-/// allows) the next one — no extra state needed.
+/// Regions whose teardown starts per frame. Starting one is cheap now: the
+/// root is hidden and marked [`RegionUnloading`], and the expensive part,
+/// despawning its subtree, is paced by [`REGION_TEARDOWN_ENTITIES_PER_FRAME`]
+/// in [`drain_unloading_regions`]. `out_of_range` is recomputed fresh from
+/// the camera's position every time `load_terrain_dynamically` runs, so a
+/// region that misses this budget is simply picked up on a later frame.
 pub(crate) const REGION_UNLOADS_PER_FRAME: u32 = 2;
+
+/// Entities of unloading regions despawned per frame, across all of them.
+///
+/// Crossing a region line puts a whole row of regions (9 to 11 at the default
+/// view distance) out of range, and each one's subtree holds its ground
+/// group, 36 blocks, water, foliage and every map object with its mesh
+/// parts: around a thousand entities in a town. A region used to be torn
+/// down in a single `despawn()`, so the unload budget counted regions, and
+/// one busy region could cost as much as twenty quiet ones. Every despawned
+/// entity also has a render-world twin to remove, so the cost per frame
+/// tracks the entity count, not the region count. This budget counts what
+/// actually costs.
+///
+/// 512 is a starting value, not a measurement against live data: it lets a
+/// busy region go in about two frames and a quiet one (~150 entities) in a
+/// fraction of one, while a whole row drains in well under a second, all of
+/// it hidden past the fog the whole time.
+pub(crate) const REGION_TEARDOWN_ENTITIES_PER_FRAME: u32 = 512;
+
+/// A region root that left the streaming window and is being torn down a
+/// slice per frame by [`drain_unloading_regions`]. It is hidden at once and
+/// loses its `TerrainLoadState`, so neither the ground nor the object pass
+/// touches it again, and the streamer stops counting it as loaded. If the
+/// camera comes back before it is gone, a fresh region is spawned beside it.
+///
+/// `Terrain` stays on the root until the very last despawn. That is what
+/// fires `rearm_object_passes_on_region_unload`: map objects this region
+/// parented on behalf of its neighbours are only gone at that point, and
+/// re-arming earlier would find them still alive and skip them (#571).
+#[derive(Component)]
+pub struct RegionUnloading;
+
+/// Despawns unloading regions within [`REGION_TEARDOWN_ENTITIES_PER_FRAME`]
+/// (or `graphics.streaming.region_teardown_entities_per_frame`).
+///
+/// Works one direct child of the root at a time (a map object with its parts,
+/// or the ground group with its blocks), counting the child's whole subtree
+/// against the budget, and despawns the root once it has no children left.
+/// At least one child goes per frame however large, so a drain always
+/// progresses. Runs outside the streamer's camera and dungeon gates: a region
+/// whose teardown has started finishes even if the camera stops or a dungeon
+/// opens.
+pub fn drain_unloading_regions(
+    mut commands: Commands,
+    regions: Query<(Entity, Option<&Children>), With<RegionUnloading>>,
+    descendants: Query<&Children>,
+    config: Option<Res<crate::plugins::config::ClientConfig>>,
+) {
+    let mut budget = config
+        .as_ref()
+        .map_or(REGION_TEARDOWN_ENTITIES_PER_FRAME, |config| {
+            crate::plugins::config::graphics::StreamingSettings::budget(
+                config.graphics.streaming.region_teardown_entities_per_frame,
+            )
+        });
+    for (root, children) in &regions {
+        if budget == 0 {
+            break;
+        }
+        let children = children.map_or(&[][..], |children| &children[..]);
+        let mut drained = 0;
+        for &child in children {
+            if budget == 0 {
+                break;
+            }
+            let size = 1 + descendants.iter_descendants(child).count() as u32;
+            budget = budget.saturating_sub(size);
+            commands.entity(child).despawn();
+            drained += 1;
+        }
+        if drained == children.len() {
+            commands.entity(root).despawn();
+            budget = budget.saturating_sub(1);
+        }
+    }
+}
 
 pub fn load_terrain_dynamically(
     // Only the main 3D view cameras (the `Main` render layer) stream and
@@ -325,7 +399,7 @@ pub fn load_terrain_dynamically(
     config: Option<Res<crate::plugins::config::ClientConfig>>,
     mut terrain_query: Query<
         (Entity, &Terrain, &mut Visibility, Option<&PreloadedTerrain>),
-        With<Terrain>,
+        Without<RegionUnloading>,
     >,
     region_files: Query<(
         Option<&TerrainMeshData>,
@@ -440,7 +514,13 @@ pub fn load_terrain_dynamically(
                         residency.park(objects.0.clone().untyped(), now);
                         residency.park(nav.0.clone().untyped(), now);
                     }
-                    commands.entity(entity).despawn();
+                    // Hidden now, despawned a slice at a time by
+                    // `drain_unloading_regions`.
+                    *visibility = Visibility::Hidden;
+                    commands
+                        .entity(entity)
+                        .remove::<TerrainLoadState>()
+                        .insert(RegionUnloading);
                 } else {
                     // The preload marker is a *head start*, not a pin: it exists so the
                     // eagerly-spawned starting area survives until the camera actually
@@ -941,6 +1021,85 @@ mod streaming_tests {
                     assert!(!outside_ring((x, 10), min, max, UNLOAD_HYSTERESIS));
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod teardown_tests {
+    use super::*;
+
+    /// A root with `objects` children of one part each; returns every entity,
+    /// root first.
+    fn unloading_region(world: &mut World, objects: usize) -> Vec<Entity> {
+        let root = world.spawn((Terrain(TerrainId(0)), RegionUnloading)).id();
+        let mut all = vec![root];
+        for _ in 0..objects {
+            let object = world.spawn(ChildOf(root)).id();
+            all.push(object);
+            all.push(world.spawn(ChildOf(object)).id());
+        }
+        all
+    }
+
+    fn alive(world: &World, entities: &[Entity]) -> usize {
+        entities
+            .iter()
+            .filter(|e| world.get_entity(**e).is_ok())
+            .count()
+    }
+
+    fn drain_with_budget(budget: u32) -> (World, bevy::ecs::schedule::Schedule) {
+        let mut world = World::new();
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../config.example.yaml")
+            .with_extension("");
+        let mut config = crate::plugins::config::ClientConfig::from_file(
+            path.to_str().expect("the example path is utf-8"),
+        )
+        .expect("config.example.yaml matches ClientConfig");
+        config.graphics.streaming.region_teardown_entities_per_frame = budget;
+        world.insert_resource(config);
+        let mut schedule = bevy::ecs::schedule::Schedule::default();
+        schedule.add_systems(drain_unloading_regions);
+        (world, schedule)
+    }
+
+    #[test]
+    fn a_region_drains_over_frames_within_the_entity_budget() {
+        let (mut world, mut schedule) = drain_with_budget(10);
+        let region = unloading_region(&mut world, 20);
+        assert_eq!(alive(&world, &region), 41);
+
+        schedule.run(&mut world);
+        assert_eq!(alive(&world, &region), 31, "five objects of two");
+        assert!(world.get_entity(region[0]).is_ok(), "the root goes last");
+
+        for _ in 0..3 {
+            schedule.run(&mut world);
+        }
+        assert_eq!(alive(&world, &region), 0, "drained within four frames");
+    }
+
+    #[test]
+    fn a_child_larger_than_the_budget_still_goes() {
+        let (mut world, mut schedule) = drain_with_budget(1);
+        let region = unloading_region(&mut world, 1);
+        schedule.run(&mut world);
+        assert_eq!(alive(&world, &region), 0, "never stuck behind a big child");
+    }
+
+    /// `Terrain` must outlive the drain: its removal is what re-arms the
+    /// surviving regions' object passes (#571), and that has to wait until the
+    /// objects this region parented for them are really gone.
+    #[test]
+    fn terrain_is_removed_only_with_the_last_entity() {
+        let (mut world, mut schedule) = drain_with_budget(4);
+        let root = unloading_region(&mut world, 4)[0];
+        schedule.run(&mut world);
+        assert!(world.get::<Terrain>(root).is_some());
+        while world.get_entity(root).is_ok() {
+            schedule.run(&mut world);
         }
     }
 }

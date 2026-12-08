@@ -518,6 +518,36 @@ so `OBJECT_SPAWNS_PER_FRAME`/`REGION_UNLOADS_PER_FRAME` (currently 64 and 2)
 have room to tune tighter if a smoother result is wanted — start there
 before looking elsewhere if this needs another pass.
 
+### Follow-up: region teardown budgeted by entities (2026-12-08)
+
+`REGION_UNLOADS_PER_FRAME` counted regions, but a region's teardown cost is
+its entity count: a town region holds about a thousand entities (ground,
+blocks, water, foliage, map objects and their parts), a quiet one about 150.
+Unloading now only hides the root and marks it `RegionUnloading`;
+`drain_unloading_regions` (`client/src/plugins/map/terrain/mod.rs`) despawns
+it one top-level child subtree at a time within
+`graphics.streaming.region_teardown_entities_per_frame` (512 by default).
+`Terrain` stays on the root to the end, so the #571 re-arm still fires only
+once the region's objects are really gone. The drain also finishes when the
+camera stops, which the old unload pass did not: it only ran on a camera move,
+so regions past the budget lingered until the next one.
+
+Measured headless, not live: `crossing_bench` (in the same folder, run with
+`cargo test -p client --release crossing_bench -- --ignored --nocapture`)
+builds an 11x11 window of synthetic busy regions (250 objects with 3 parts
+each) and walks the camera across three region lines, timing every frame. It
+covers the ECS side only, without the render world or real assets, so it
+compares the two versions rather than predicting live numbers. Two runs each:
+
+| | worst crossing frame | frames over 2x idle per crossing |
+|---|---|---|
+| before | 1.6-3.1 ms | 4-6 |
+| after | 0.8-1.3 ms | 0-1 |
+
+The total teardown work is unchanged (~18-29 ms per crossing either way); it is
+spread instead of landing on a few frames. The live check is
+`frame_time/max_window` while crossing region lines, as in the example above.
+
 ## GPU capability and feature switches
 
 Bevy requests every optional GPU feature the adapter offers and the adapter's own

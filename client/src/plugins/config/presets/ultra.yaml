@@ -32,6 +32,7 @@ graphics:
     # a fast CPU streams the larger ring sooner
     region_builds_per_frame: 3
     region_unloads_per_frame: 3
+    region_teardown_entities_per_frame: 768
     object_spawns_per_frame: 96
     resource_spawns_per_frame: 24
   # measured a net win even on an iGPU (docs/perf-remote.md, vegetation overdraw)

@@ -30,6 +30,7 @@ graphics:
     residency_grace_secs: 30.0
     region_builds_per_frame: 2
     region_unloads_per_frame: 2
+    region_teardown_entities_per_frame: 512
     object_spawns_per_frame: 64
     resource_spawns_per_frame: 16
   depth_prepass: false

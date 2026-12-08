@@ -801,8 +801,13 @@ pub struct StreamingSettings {
     /// Region ground meshes merged and spawned per frame
     /// (`terrain::load_terrain_system`).
     pub region_builds_per_frame: u32,
-    /// Regions torn down per frame (`terrain::load_terrain_dynamically`).
+    /// Regions whose teardown starts per frame
+    /// (`terrain::load_terrain_dynamically`).
     pub region_unloads_per_frame: u32,
+    /// Entities of departing regions despawned per frame
+    /// (`terrain::drain_unloading_regions`). This is the real cost of an
+    /// unload: a town region holds about a thousand.
+    pub region_teardown_entities_per_frame: u32,
     /// Map-object placements spawned per frame
     /// (`map::objects::load_terrain_objects_system`).
     pub object_spawns_per_frame: u32,
@@ -818,6 +823,8 @@ impl Default for StreamingSettings {
             // the measured defaults, documented where they are used
             region_builds_per_frame: crate::plugins::map::terrain::GROUP_BUILDS_PER_FRAME,
             region_unloads_per_frame: crate::plugins::map::terrain::REGION_UNLOADS_PER_FRAME,
+            region_teardown_entities_per_frame:
+                crate::plugins::map::terrain::REGION_TEARDOWN_ENTITIES_PER_FRAME,
             object_spawns_per_frame: crate::plugins::map::objects::OBJECT_SPAWNS_PER_FRAME,
             resource_spawns_per_frame:
                 crate::plugins::dynamic_resource_loader::RESOURCE_SPAWNS_PER_FRAME,
