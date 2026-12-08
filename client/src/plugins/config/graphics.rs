@@ -401,8 +401,10 @@ pub struct MsaaSamples(pub u32);
 
 impl Default for MsaaSamples {
     fn default() -> Self {
-        // Bevy's own default, and what this shipped with.
-        Self(4)
+        // Single-sampled, with the FXAA pass for edges: what the original
+        // presents, and the `high` preset's value (see the type's docs). Bevy's
+        // own default, 4, is what the `ultra` preset asks for.
+        Self(1)
     }
 }
 

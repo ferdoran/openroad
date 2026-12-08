@@ -332,11 +332,12 @@ graphics:
   # largely paying twice for edge quality: on a fill-limited laptop GPU, `1`
   # with FXAA still on is the single biggest frame-time win available here.
   #
-  # 4 is Bevy's default and what this shipped with. The value applies to every
-  # camera drawing to the window at once (they must agree — see
-  # `camera::apply_window_camera_msaa`); the offscreen portrait and paper-doll
-  # rigs are unaffected.
-  # msaa: 4
+  # 1 is the default up to the high preset, like the original, which presents
+  # single-sampled; ultra uses 4 (Bevy's own default, and what this shipped
+  # with before). The value applies to every camera drawing to the window at
+  # once (they must agree — see `camera::apply_window_camera_msaa`); the
+  # offscreen portrait and paper-doll rigs are unaffected.
+  # msaa: 1
   # FXAA post pass on the window cameras: a full-screen pass (~1 ms at
   # 1920x1080 on an integrated GPU) and the only edge smoothing once msaa is 1.
   # Applies to cameras spawned afterwards (the next scene).
