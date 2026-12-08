@@ -283,6 +283,8 @@ pub const KEY_SKILL: u16 = 3003;
 pub const KEY_PARTY: u16 = 3005;
 /// Opens the party-matching board (`docs/re/ui/hud-party-matching.md`).
 pub const KEY_PARTY_MATCH: u16 = 3026;
+/// Opens the quest journal. `Q` by default (`UIIT_STT_TOGGLE_QUEST`).
+pub const KEY_QUEST: u16 = 3006;
 pub const KEY_WORLD_MAP: u16 = 3008;
 pub const KEY_ALCHEMY: u16 = 3027;
 /// Held (not tapped) while the player wants every dropped item in range

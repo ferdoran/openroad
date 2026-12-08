@@ -20,7 +20,7 @@ use crate::assets::textdata::names::TextdataNames;
 use crate::assets::textdata::npcchat::{NpcChat, NpcChatEntry};
 use crate::assets::textdata::quest::QuestTable;
 use crate::assets::textdata::questreward::{
-    QuestRewardItem, QuestRewardItems, QuestRewardModes, QuestRewardValues,
+    QuestRewardItem, QuestRewardItems, QuestRewardModes, QuestRewardValue, QuestRewardValues,
 };
 use crate::assets::textdata::shops::{ShopLayout, ShopTable};
 use crate::assets::textdata::skilldata::{SkillData, SkillDataRow};
@@ -606,9 +606,11 @@ impl ClientQuestRewards {
             .is_some_and(|(modes, _, _)| modes.choose_one(quest))
     }
 
-    // There is no accessor for the gold/exp reward table: it is parsed and
-    // held in this resource, but no consumer reads it. Exposing it is one line
-    // the day a quest journal needs it.
+    /// The quest's gold/exp reward (`refqusetreward.txt` columns 10/11),
+    /// `None` for an id the table does not carry. Read by the quest journal.
+    pub fn values(&self, quest: u32) -> Option<QuestRewardValue> {
+        self.0.as_ref().and_then(|(_, values, _)| values.get(quest))
+    }
 
     /// The quest's reward rows: candidates in pick-one mode, all granted
     /// otherwise.
@@ -627,15 +629,8 @@ impl ClientQuestRewards {
 pub struct ClientQuestTable(Option<QuestTable>);
 
 impl ClientQuestTable {
-    /// The parsed table, `None` until `questdata.txt` has loaded.
-    ///
-    /// This is the resource's only read path and it has **no reader yet** —
-    /// the journal UI that will use it is not written. It is kept rather than
-    /// deleted because the loader arm above it has to hand the parsed table
-    /// somewhere for the file to be loaded at all; an accessor that returns it
-    /// is the smallest such landing place. If the journal is still unwritten
-    /// when this file is next touched, delete the resource, the loader arm and
-    /// this method together — `QuestTable` itself carries its own tests.
+    /// The parsed table, `None` until `questdata.txt` has loaded. Read by the
+    /// quest journal (`hud::quest`).
     pub fn table(&self) -> Option<&QuestTable> {
         self.0.as_ref()
     }

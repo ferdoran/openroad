@@ -44,13 +44,14 @@ use crate::plugins::hud::action::ActionWindowState;
 use crate::plugins::hud::character_info::model::CharacterInfoState;
 use crate::plugins::hud::inventory::model::InventoryState;
 use crate::plugins::hud::party::model::PartyWindowState;
+use crate::plugins::hud::quest::model::QuestWindowState;
 use crate::plugins::hud::skill_window::model::SkillWindowState;
 
 /// The pages of the original's single MainPopup frame that this client
 /// actually implements.
 ///
-/// The original declares eight; Quest and Apprenticeship have no content
-/// builder here, so they are absent rather than stubbed. Equipment is not
+/// The original declares eight; Apprenticeship has no content builder here,
+/// so it is absent rather than stubbed. Equipment is not
 /// listed either: it is not a sibling of Inventory but the *other pane of the
 /// same page* (`GDR_INVENTORY 13,63,176,333` beside `GDR_EQUIPMENT
 /// 198,41,178,355`), and this client already draws the two together.
@@ -61,26 +62,31 @@ pub enum MainPopupPage {
     Skill,
     Action,
     Party,
+    Quest,
 }
 
 impl MainPopupPage {
     /// Every page, in the order the exclusivity sweep reads them. The order is
     /// not the rail's — that is still unknown (see the module docs) — it only
     /// has to be stable.
-    pub const ALL: [MainPopupPage; 5] = [
+    pub const ALL: [MainPopupPage; PAGES] = [
         MainPopupPage::Inventory,
         MainPopupPage::Character,
         MainPopupPage::Skill,
         MainPopupPage::Action,
         MainPopupPage::Party,
+        MainPopupPage::Quest,
     ];
 }
 
+/// How many pages the group implements.
+pub const PAGES: usize = 6;
+
 /// Which page is showing, if any.
 ///
-/// Mirrors the five `*State.open` flags rather than replacing them: those
+/// Mirrors the six `*State.open` flags rather than replacing them: those
 /// flags are what each page's own `apply_*_visibility` system reads, and
-/// rewriting five windows to read a sixth resource would be a large change for
+/// rewriting six windows to read a seventh resource would be a large change for
 /// no behaviour the mirror does not already give. This resource exists so the
 /// group has one name, and so the state is inspectable.
 #[derive(Resource, Default, Debug, PartialEq, Eq)]
@@ -101,7 +107,7 @@ impl Plugin for MainPopupPlugin {
 ///
 /// Taken by shared reference on purpose: `ResMut`'s plain `Deref` does not mark
 /// the resource changed, only `DerefMut` does. That matters because this system
-/// runs every frame — dirtying five window states unconditionally would make
+/// runs every frame — dirtying six window states unconditionally would make
 /// every change-detected consumer of them re-run forever, the inventory's own
 /// repaint gate (`InventoryState::is_changed`) included.
 fn read_flags(
@@ -110,13 +116,15 @@ fn read_flags(
     skill: &SkillWindowState,
     action: &ActionWindowState,
     party: &PartyWindowState,
-) -> [bool; 5] {
+    quest: &QuestWindowState,
+) -> [bool; PAGES] {
     [
         inventory.open,
         character.open,
         skill.open,
         action.open,
         party.open,
+        quest.open,
     ]
 }
 
@@ -126,7 +134,7 @@ fn read_flags(
 /// went from closed to open this frame can win — a page that was *already*
 /// open does not steal focus from one the player just opened, and without the
 /// edge test two open pages would fight for the rest of the session.
-pub fn newly_opened(previous: [bool; 5], current: [bool; 5]) -> Option<usize> {
+pub fn newly_opened(previous: [bool; PAGES], current: [bool; PAGES]) -> Option<usize> {
     (0..current.len()).find(|&i| current[i] && !previous[i])
 }
 
@@ -138,10 +146,11 @@ fn enforce_page_exclusivity(
     mut skill: ResMut<SkillWindowState>,
     mut action: ResMut<ActionWindowState>,
     mut party: ResMut<PartyWindowState>,
+    mut quest: ResMut<QuestWindowState>,
     mut popup: ResMut<MainPopupState>,
-    mut previous: Local<[bool; 5]>,
+    mut previous: Local<[bool; PAGES]>,
 ) {
-    let current = read_flags(&inventory, &character, &skill, &action, &party);
+    let current = read_flags(&inventory, &character, &skill, &action, &party, &quest);
     let winner = newly_opened(*previous, current);
 
     if let Some(winner) = winner {
@@ -157,12 +166,13 @@ fn enforce_page_exclusivity(
                 MainPopupPage::Skill => skill.open = false,
                 MainPopupPage::Action => action.open = false,
                 MainPopupPage::Party => party.open = false,
+                MainPopupPage::Quest => quest.open = false,
             }
         }
     }
 
     // Re-read: the writes above may have closed pages this frame.
-    let settled = read_flags(&inventory, &character, &skill, &action, &party);
+    let settled = read_flags(&inventory, &character, &skill, &action, &party, &quest);
     *previous = settled;
 
     let page = settled
@@ -183,8 +193,8 @@ mod test {
     #[test]
     fn the_page_that_just_opened_is_the_one_that_wins() {
         // inventory was open; the player opens the skill window
-        let previous = [true, false, false, false, false];
-        let current = [true, false, true, false, false];
+        let previous = [true, false, false, false, false, false];
+        let current = [true, false, true, false, false, false];
         assert_eq!(newly_opened(previous, current), Some(2));
     }
 
@@ -193,15 +203,15 @@ mod test {
     /// frames forever.
     #[test]
     fn an_already_open_page_does_not_steal_the_frame() {
-        let both = [true, false, true, false, false];
+        let both = [true, false, true, false, false, false];
         assert_eq!(newly_opened(both, both), None);
     }
 
     /// Closing a page is not an opening, and must leave the rest alone.
     #[test]
     fn closing_a_page_opens_nothing() {
-        let previous = [true, false, true, false, false];
-        let current = [false, false, true, false, false];
+        let previous = [true, false, true, false, false, false];
+        let current = [false, false, true, false, false, false];
         assert_eq!(newly_opened(previous, current), None);
     }
 
@@ -216,6 +226,7 @@ mod test {
             .init_resource::<SkillWindowState>()
             .init_resource::<ActionWindowState>()
             .init_resource::<PartyWindowState>()
+            .init_resource::<QuestWindowState>()
             .init_resource::<MainPopupState>()
             .add_systems(Update, enforce_page_exclusivity);
 
@@ -255,6 +266,7 @@ mod test {
             .init_resource::<SkillWindowState>()
             .init_resource::<ActionWindowState>()
             .init_resource::<PartyWindowState>()
+            .init_resource::<QuestWindowState>()
             .init_resource::<MainPopupState>()
             .add_systems(Update, enforce_page_exclusivity);
         // one update to settle the initial insert-change
