@@ -1,0 +1,64 @@
+# graphics.preset: minimal — the floor: Kepler/GCN1-era discrete cards and
+# Skylake-era integrated GPUs paired with a dual-core CPU and 4 GB of RAM.
+# Below `low`: playable first, pretty second. Never picked by `auto` for a
+# current GPU. Every key here is a default that config.yaml can override; see
+# plugins/config/preset.rs.
+graphics:
+  view:
+    # 5x5 regions streamed (the minimum ring); the fog closes in to match
+    view_distance: 1920.0
+    fog_start: 1280.0
+    fog_end: 1920.0
+    cull_follows_envi_fog: true
+    terrain_lod: aggressive
+    # the floor `view_range::MIN_CHARACTER_DISTANCE` allows
+    character_distance: 1000.0
+  msaa: 1
+  fxaa: false
+  # two mip levels down: ~1/16 of the model and ground texture memory
+  texture_detail: quarter
+  anisotropy: 1
+  bloom:
+    enabled: false
+  tonemapping: none
+  water:
+    quality: low
+  objects:
+    # smaller props drop out sooner than on `low`
+    factor: 75.0
+    min_distance: 600.0
+    nature_view_distance: 800.0
+    nature_density: 0.5
+    animate: false
+  foliage:
+    mode: "off"
+  # the 3D view starts at half the window's resolution (the HUD stays native)
+  # and follows the frame time: down to 40% while the GPU holds it under
+  # 30 FPS, up to 75% when there is room
+  render_scale: 0.5
+  dynamic_resolution:
+    enabled: true
+    target_fps: 30.0
+    min_scale: 0.4
+    max_scale: 0.75
+  streaming:
+    # free departed areas almost at once on a 4 GB machine
+    residency_grace_secs: 5.0
+    region_builds_per_frame: 1
+    region_unloads_per_frame: 1
+    object_spawns_per_frame: 24
+    resource_spawns_per_frame: 6
+  depth_prepass: false
+  shadows:
+    enabled: false
+  # plain StandardMaterial for characters and equipment: no rim term, no
+  # chrome probe or +N glow, fewer pipelines to batch across (selection
+  # highlighting is separate and still works)
+  rim:
+    enabled: false
+  sheen:
+    enabled: false
+  effect_quality: low
+  lens_flare: false
+  dungeon:
+    max_lights: 4

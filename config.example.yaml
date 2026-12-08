@@ -96,18 +96,24 @@ window_settings:
 # lets emissive props and the +N enhancement shine glow instead of clipping at
 # white. Disabling it restores the original LDR rendering exactly.
 graphics:
-  # Quality preset: auto | low | medium | high | ultra.
+  # Quality preset: auto | minimal | low | medium | high | ultra.
   #
   # A preset supplies every graphics value this file leaves unset. The keys it
   # controls are commented out below, with their high-preset values, so
   # uncommenting one overrides the preset for that key alone.
   #
-  #   low     DX10-class / old integrated GPUs (GL 3.3, ~2008-2012): 7x7
-  #           regions, short fog, no MSAA/bloom, low water, 75% render scale
+  #   minimal the hardware floor (GTX 600 / HD 7000 / HD Graphics 500-era,
+  #           dual-core, 4 GB): 5x5 regions, 50% render scale, quarter
+  #           textures, no rim/sheen, thinned vegetation
+  #   low     old discrete or integrated GPUs, or a dual-core / 4 GB host:
+  #           7x7 regions, short fog, no MSAA/bloom, low water, 75% render
+  #           scale, no rim/sheen
   #   medium  integrated GPUs: 3840 view, no MSAA/bloom, low water
   #   high    the full original look, as this client always shipped
   #   ultra   beyond the original: 7680 view (11x11 regions), depth prepass
-  #   auto    picks low/medium/high from your GPU at startup (never ultra)
+  #   auto    picks from your GPU (its type, and its name for the GTX 600 /
+  #           HD 7000 / HD Graphics generation) and caps it at low on a
+  #           dual-core or below 5 GB of memory. Never ultra.
   #
   # The log says which one was chosen and why ("graphics preset: ...").
   # Restart to change it.
@@ -392,6 +398,17 @@ graphics:
   # `make perf set render_scale=0.8` runs a resolution ladder in one session
   # without relaunching.
   # render_scale: 1.0
+  # Dynamic resolution: the render scale above becomes a starting point, and the
+  # 3D view's resolution follows the frame time between min_scale and
+  # max_scale. It only drops while the GPU is the bottleneck (the render thread
+  # waits for a swapchain image), never for a CPU-bound frame, and steps at
+  # most every 2 s. On in the low and minimal presets. While it is on, the
+  # render-debug render_scale knob has no effect.
+  # dynamic_resolution:
+  #   enabled: false
+  #   target_fps: 30.0
+  #   min_scale: 0.5
+  #   max_scale: 1.0
   # Tonemapping curve: tony_mc_mapface | reinhard_luminance | none.
   #
   # With bloom on it is a full-screen post pass. With bloom off the cameras
@@ -422,6 +439,13 @@ graphics:
   # image-based lighting. Sheen materials keep their own sphere maps.
   # Restart-only.
   sky_reflections: false
+  # Bevy's GPU occlusion culling: meshes hidden behind last frame's depth are
+  # skipped. Needs depth_prepass and GPU culling (Bevy's startup log line
+  # "GPU preprocessing is fully supported on this device" says this GPU has
+  # it). Off until it
+  # measures as a win in a town; it adds a depth-pyramid pass every frame.
+  # Restart-only.
+  occlusion_culling: false
 # Combat presentation.
 combat:
   # Seconds a knocked-down body lies there (DOWN_RM, anim type 63) between the
@@ -573,6 +597,16 @@ dev_tools: false
 # and dev_tools off to profile the shipping configuration
 # (docs/perf-baselines.md). Restart-only, same reason as above.
 diagnostics: false
+# CPU-side engine knobs for few-core machines. Both default to Bevy's own
+# choice; see docs/perf-remote.md ("Emulating a small CPU") for how they
+# measured. Restart-only.
+performance:
+  # Threads for Bevy's task pools in total; 0 sizes them from the core count.
+  worker_threads: 0
+  # on | off. Off renders each frame on the main thread after the game logic
+  # instead of overlapping it on a thread of its own: one frame less input
+  # latency and one thread less on a dual-core, for losing the overlap.
+  pipelined_rendering: on
 # Developer fast-login: logs in and joins the first character on the intro_v2
 # scene with no manual steps. Also supplies the credentials for the headless
 # net-check client (`make netcheck`).

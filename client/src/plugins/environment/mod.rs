@@ -654,6 +654,17 @@ fn apply_view_fog_settings(
     }
 }
 
+/// The Sun entity's visibility in a render mode. Vanilla lights nothing with it, and a
+/// hidden directional light is skipped by Bevy's light extraction, which takes the
+/// directional-light loop out of every lit fragment. The fog's sun in-scattering
+/// (`graphics.fog.sun_scattering`, 0 by default) needs the light, so it only shows in PBR.
+pub fn sun_visibility(mode: RenderMode) -> Visibility {
+    match mode {
+        RenderMode::Vanilla => Visibility::Hidden,
+        RenderMode::Pbr => Visibility::Inherited,
+    }
+}
+
 /// Wires the vanilla/PBR switch (`EnvironmentSettings.mode`, hotkey N) directly to the
 /// Sun and the baked terrain lightmap. Vanilla: lightmap on, the Sun's directional light
 /// and shadow maps both off (`DirectionalLight::illuminance = 0`,
@@ -671,7 +682,7 @@ fn apply_render_mode(
     settings: Res<EnvironmentSettings>,
     config: Res<ClientConfig>,
     terrain_params: Option<ResMut<crate::assets::m::block_splat_material::TerrainRenderParams>>,
-    mut sun_query: Query<(Entity, &mut DirectionalLight), With<Sun>>,
+    mut sun_query: Query<(Entity, &mut DirectionalLight, &mut Visibility), With<Sun>>,
     mut commands: Commands,
     mut last_mode: Local<Option<RenderMode>>,
 ) {
@@ -690,7 +701,11 @@ fn apply_render_mode(
         return;
     }
     *last_mode = Some(settings.mode);
-    for (sun, mut light) in &mut sun_query {
+    for (sun, mut light, mut visibility) in &mut sun_query {
+        // Vanilla also hides the light: Bevy does not extract an invisible
+        // directional light, so the shaders see no directional light at all
+        // instead of evaluating one of zero intensity in every lit fragment.
+        *visibility = sun_visibility(settings.mode);
         match settings.mode {
             RenderMode::Vanilla => {
                 light.illuminance = 0.0;

@@ -8,11 +8,12 @@
 //! same backends (`WGPU_BACKEND`) and the same high-performance preference
 //! Bevy uses, then reads the adapter's type and capability class and drops
 //! everything. It costs one adapter enumeration at startup and runs only for
-//! `preset: auto`.
+//! `preset: auto`. [`host`] reads the CPU core count and installed memory for
+//! the same decision.
 
 use std::env;
 
-use super::preset::{GpuKind, GpuSummary};
+use super::preset::{GpuKind, GpuSummary, HostSummary};
 
 /// The adapter Bevy is about to pick, summarized. `None` when wgpu finds
 /// none, e.g. no driver at all.
@@ -50,4 +51,27 @@ pub fn probe() -> Option<GpuSummary> {
             && limits.max_storage_buffers_per_shader_stage > 0,
         gl: info.backend == wgpu::Backend::Gl,
     })
+}
+
+/// The CPU and memory side of the machine. `OPENROAD_HOST_CORES` and
+/// `OPENROAD_HOST_MEMORY_GIB` override either reading, so `auto`'s host caps
+/// can be exercised on a current machine the way `OPENROAD_GPU_BASELINE`
+/// exercises the GPU floor.
+pub fn host() -> HostSummary {
+    let logical_cores = env::var("OPENROAD_HOST_CORES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| n.get()));
+    let memory_gib = env::var("OPENROAD_HOST_MEMORY_GIB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| {
+            let mut system = sysinfo::System::new();
+            system.refresh_memory();
+            system.total_memory() as f32 / (1024.0 * 1024.0 * 1024.0)
+        });
+    HostSummary {
+        logical_cores,
+        memory_gib,
+    }
 }

@@ -1,7 +1,7 @@
 //! Hover & click-to-select for in-world entities (players, NPCs, monsters).
 //!
-//! Idea: reuse Bevy's `bevy_picking` mesh raycast (already added app-wide with
-//! `require_markers`) the same way the character-select scene does — tag the
+//! Idea: reuse `bevy_picking` mesh raycasting (the app-wide marker-only backend,
+//! `cursor::pickable_mesh_picking`) the same way the character-select scene does — tag the
 //! streamed leaf meshes `Pickable`, put `MeshPickingCamera` on the game camera,
 //! and give each `RemoteEntity` root a `Hovered` component that picking bubbles
 //! hover state up to. From there:
@@ -222,8 +222,8 @@ const HIT_PROXY_MIN_EXTENT_ITEM: f32 = 2.5;
 /// are the *bind pose* — a narrow silhouette that drifts from the animated
 /// model on screen. Like the original client (which clicks against collision
 /// cylinders), we spawn a hidden cuboid child sized from the union of the
-/// spawned meshes' AABBs (`MeshPickingSettings.ray_cast_visibility` is `Any`
-/// so hidden volumes are raycastable). Hover events bubble up the hierarchy
+/// spawned meshes' AABBs (`cursor::pickable_mesh_picking` tests hidden
+/// meshes, so the volumes are raycastable). Hover events bubble up the hierarchy
 /// to the root's `Hovered` exactly like mesh hits do.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn maintain_hit_proxies(

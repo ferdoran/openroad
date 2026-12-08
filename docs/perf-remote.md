@@ -708,11 +708,145 @@ top-down view read 9.70 ms, and a repeat read 9.13 ms. Single runs on an
 integrated GPU vary by about that much, so repeat a reading before trusting a
 small difference.
 
+## Worked example: reading one trace for the 15-year-old target
+
+The floor ADR 0011 settles on (a Kepler or GCN 1 card, or a Skylake iGPU) is
+usually paired with a dual-core and 4 GB, so the CPU side counts as much as
+the GPU. The 2026-10-05 game trace (`trace_summary --last-secs 20`, a
+desktop CPU, 850 frames) was ranked for what such a machine would pay for:
+
+| span | per frame | verdict |
+|---|---|---|
+| `bevy_animation::animate_targets` (its `par_for_each` over every bone) | ~2.4 ms of worker time | the largest CPU item; see "Animation update-rate LOD" below |
+| `bevy_ui::layout::ui_layout_system` | 1.33 ms | the HUD's real cost, see below |
+| `bevy_light::check_dir_light_mesh_visibility` | 0.35 ms | a gate that never closed: fixed |
+| mesh picking (`update_hits`, `ray culling` and its parallel AABB pass) | ~0.25-0.3 ms | every mesh's AABB tested per frame: fixed |
+| `update_nameplates` | 0.08 ms | left alone |
+| quick party, minimap tiles and dots, cooldowns, `cull_effect_simulation`, `camera_system` | 6-10 µs each | below the noise; left alone |
+
+**The shadow-visibility gate.** `light_visibility.rs` runs Bevy's
+directional-light shadow visibility only while some light has shadow maps.
+It also ran on any frame a light *changed*, so a light switching shadows off
+got one clearing run. But `apply_environment` writes the sun's color every
+frame as the time of day moves, so every frame was a change and the gate
+never skipped one. The condition now tracks the on/off edge in a `Local`
+instead of reading change detection.
+
+**The sun in vanilla lighting.** Vanilla set the sun's illuminance to 0 but
+kept the light, so every lit fragment (map objects, characters, rim and sheen)
+still evaluated one directional light. Vanilla now hides the sun's entity,
+and Bevy does not extract an invisible directional light. The fog's sun
+in-scattering needs the light, so it only shows in PBR mode; it defaults to 0.
+Not yet measured. `unlit_materials`, about 0.9 ms on the iGPU, bounds the
+saving from above.
+
+**Mesh picking.** Bevy's `MeshRayCast` tests the ray against every mesh
+entity's AABB before it applies the `Pickable` filter, so the world selection
+ray swept tens of thousands of terrain tiles and map-object parts to find a
+few dozen character meshes. `cursor/pickable_mesh_picking.rs` is Bevy's
+backend with the candidates narrowed to `Pickable` meshes first. Nameplate
+occlusion still uses `MeshRayCast`, about once a frame, because it has to hit
+buildings. The navmesh has their floors but not their walls.
+
+**The object spawn budget starved on thinned vegetation.**
+`load_terrain_objects_system` charged its per-frame budget
+(`streaming.object_spawns_per_frame`) before deciding to skip a placement.
+`nature_density` thinning and unknown object ids skip a placement without
+recording it as spawned, so every walk of the region charged them again.
+Once a region's skips outnumbered the budget, every frame went to them, the
+region never completed, and its remaining objects never spawned. In the
+`SCENE=world` sandbox, `minimal` (24 a frame, density 0.5) stopped at 43 map
+objects where `medium` reaches 4,056. `low` (32, density 0.7) is exposed the
+same way. The budget is now charged only for a placement that is spawned.
+
+**The paper-doll clone** kept posing a full skeleton every frame after the
+inventory closed (only its camera stopped). It now carries `AnimationHeld`
+while the inventory is closed, which the animation gate honours.
+
+**The HUD layout.** `ui_layout_system` costs 1.33 ms even when little moves.
+Bevy 0.19 walks every UI node's geometry each frame
+(`update_uinode_geometry_recursive`) whether or not anything changed, and
+Taffy only recomputes dirty subtrees. So fewer live nodes is the lever, which
+is what the UI parking already did, more than which `Node` fields change.
+Moving the nameplates to `UiTransform` would only spare Taffy the plates'
+own subtree. It was left until a trace with the camera moving shows that
+subtree mattering.
+
+## Emulating a small CPU
+
+`OPENROAD_GPU_BASELINE` emulates the GPU floor. For the CPU side, start the
+client restricted to two or four cores and tell `auto` what it is looking at:
+
+```powershell
+$env:OPENROAD_HOST_CORES = "2"; $env:OPENROAD_HOST_MEMORY_GIB = "3.9"
+cmd /c start /affinity 3 target\release\client.exe   # cores 0-1; F = 0-3
+```
+
+The log's `graphics preset:` line then names the host cap. On such a run,
+A/B the two engine knobs one launch each, reading `frame_time.avg`,
+`frame_time/low_1pct` and `jitter_ms`:
+
+- `performance.pipelined_rendering: off` renders on the main thread instead
+  of overlapping the next frame. That is one thread less, and on two cores it
+  may win.
+- `performance.worker_threads` sets the size of Bevy's task pools in total
+  (0 = Bevy's own split, which gives three pool threads even on two cores).
+
+Both stay Bevy's defaults until such a measurement says otherwise.
+
 ## Levers studied but not built yet
 
-Two options came up in the old-hardware work, were looked at closely, and
+These options came up in the old-hardware work, were looked at closely, and
 were left for later. Each section says why, and what would make it worth
 doing.
+
+### Animation update-rate LOD
+
+**Idea.** Pose distant characters every second or fourth frame. This is the
+largest CPU item in the trace above.
+
+**Why not now.** Bevy 0.19 has no per-player throttle. `advance_animations`
+ticks only players that have a graph handle, and `animate_targets` evaluates
+every node of every target's graph whether or not the player is paused. The
+one stop switch the client uses, stashing `AnimationGraphHandle`
+(`animation_culling.rs`), also stops the clock. A throttle built on it would
+have to advance skipped time by hand, and it would toggle an archetype move
+on every throttled root every frame. The animation-driven sounds and effects
+also read the player state frame by frame.
+
+**What would make it worth it.** A trace on a dual-core in a crowded town
+where `animate_targets` dominates, and an upstream hook: an `AnimationPlayer`
+that can skip evaluation without losing time.
+
+### Render-world-only object meshes
+
+**Idea.** `.bms` meshes keep a CPU copy (`RenderAssetUsages::default()`) for
+raycasts. Dropping it for map objects would free RAM on a 4 GB machine.
+
+**Why not now.** Nameplate occlusion raycasts the map-object meshes to hide
+labels behind buildings, and the navmesh cannot stand in for them because it
+has no walls. Only the terrain is render-world-only today, which is why
+labels are never hidden by hills.
+
+### Trimming Bevy's default cargo features
+
+**Idea.** `default-features = false` with an explicit list would drop
+`bevy_gizmos`, the 2D and sprite pipelines, `smaa_luts`, `bevy_gilrs` and
+`webgl2`.
+
+**Why not now.** The gain is binary size and startup time, plus a few
+per-frame systems that the trace above puts below the noise. It touches
+every crate's build, `PbrPlugin` panics without `bevy_gltf`, and the
+navmesh debug lines need gizmos. Worth doing together with the next Bevy
+upgrade, when the feature list is being reviewed anyway.
+
+### Offscreen camera MSAA, and shadows of trees
+
+The portrait and paper-doll cameras keep Bevy's MSAA 4x. Their targets are
+about 0.1 MP and render once, or only while the inventory is open, so there
+is nothing to win. Making alpha-tested trees `NotShadowCaster` only pays in
+PBR mode with shadows on. Vanilla, the default, renders no shadow maps, and
+`low` and `minimal` turn shadows off.
 
 ### Merging static map objects
 

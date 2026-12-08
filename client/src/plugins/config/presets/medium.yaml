@@ -37,6 +37,8 @@ graphics:
     enabled: true
     cascades: 1
     map_size: 1024
+    # one hardware comparison per shadow lookup instead of nine
+    filtering: hardware2x2
   # particle caps (Effect Quality) and the sun's lens flare
   effect_quality: medium
   lens_flare: false
