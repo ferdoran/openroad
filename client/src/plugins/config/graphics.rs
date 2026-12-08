@@ -68,6 +68,9 @@ pub struct GraphicsSettings {
     pub streaming: StreamingSettings,
     #[serde(default)]
     pub objects: ObjectLodSettings,
+    /// Far rigs re-pose every 2nd or 4th frame — see [`AnimationLodSettings`].
+    #[serde(default)]
+    pub animation_lod: AnimationLodSettings,
     #[serde(default)]
     pub msaa: MsaaSamples,
     /// FXAA post pass on the window cameras — see [`FxaaSetting`].
@@ -591,6 +594,35 @@ impl Default for ObjectLodSettings {
             nature_view_distance: 0.0,
             nature_density: 1.0,
             animate: true,
+        }
+    }
+}
+
+/// Distance animation LOD (`plugins/animation_lod.rs`): how often a rig's
+/// bones are re-posed, by its distance from the camera. Its clock runs every
+/// frame regardless, so this trades pose smoothness at a distance for the
+/// bone sampling a crowd costs, never timing.
+///
+/// **openroad choice**, not a value from the data: the full-rate range is the
+/// distance labels, hit numbers and chat bubbles are drawn to
+/// (`hud::world_anchor::OVERLAY_MAX_DISTANCE`), the range a player watches a
+/// character closely; the half-rate range is twice that. Live.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(default)]
+pub struct AnimationLodSettings {
+    /// Rigs up to this far are posed every frame. 0 poses every rig every
+    /// frame (the LOD off).
+    pub full_rate_distance: f32,
+    /// Rigs up to this far are posed every 2nd frame, rigs beyond it every
+    /// 4th.
+    pub half_rate_distance: f32,
+}
+
+impl Default for AnimationLodSettings {
+    fn default() -> Self {
+        Self {
+            full_rate_distance: 600.0,
+            half_rate_distance: 1200.0,
         }
     }
 }

@@ -1,4 +1,5 @@
 pub mod animation_culling;
+pub mod animation_lod;
 pub mod animation_sounds;
 pub mod asset_residency;
 pub mod assets;

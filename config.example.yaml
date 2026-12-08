@@ -324,6 +324,15 @@ graphics:
     # Dynamic Animation option). false holds them still; characters always
     # animate. Applies live.
     # animate: true
+  # How often far characters and props are re-posed. Within full_rate_distance
+  # every frame, up to half_rate_distance every 2nd frame, beyond it every 4th.
+  # Their animation clocks run every frame either way, so nothing plays late;
+  # only the pose of a far rig is a frame or three old. full_rate_distance 600
+  # is the range labels and hit numbers are drawn to (an openroad choice, not a
+  # value from the data); 0 poses everything every frame. Applies live.
+  animation_lod:
+    full_rate_distance: 600.0
+    half_rate_distance: 1200.0
   # Multisample anti-aliasing for the window cameras: 1 (off), 2, 4 or 8.
   #
   # This is the renderer's largest fixed cost — it multiplies rasterization AND

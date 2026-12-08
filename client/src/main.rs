@@ -355,6 +355,8 @@ fn main() {
                 // `play_animations` switch (and with it `make perf attribute`'s
                 // animation row) and the `paused_animations` gauge inert.
                 plugins::animation_culling::AnimationCullingPlugin,
+                // re-poses far rigs every 2nd/4th frame (graphics.animation_lod)
+                plugins::animation_lod::AnimationLodPlugin,
                 // animation-keyed SFX from the .bsr mod palette (Sound ModData);
                 // skips rigs the culling above has paused
                 plugins::animation_sounds::AnimationSoundsPlugin,
