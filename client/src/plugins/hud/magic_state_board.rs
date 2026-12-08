@@ -256,15 +256,25 @@ pub fn update_magic_state_board(
 }
 
 /// Right-click on a BUFF icon cancels the buff (the curse row ignores it —
-/// debuffs can't be clicked away). Local-sim only: no client→server buff
-/// cancel opcode is documented (see [`status::cancel_buff`]).
+/// debuffs can't be clicked away). Offline simulation only.
+///
+/// Online the click does nothing: no client→server buff-cancel request is
+/// documented or captured (`packets` `ActionCommand` has no such arm), and
+/// removing the buff only locally hid its icon and aura while the server kept
+/// it running — the board then lied about the player's own state. It comes
+/// back once the request is verified against a capture.
 fn on_buff_press(
     mut press: On<PointerPress>,
     icons: Query<&BuffIcon>,
     mut buffs: Query<&mut ActiveBuffs, With<Player>>,
+    local: Option<Res<crate::plugins::skills::LocalCombat>>,
     mut commands: Commands,
 ) {
     if press.button != PointerButton::Secondary {
+        return;
+    }
+    if local.is_none() {
+        debug!("buffs: right-click cancel is offline-only (no verified cancel request)");
         return;
     }
     let Ok(BuffIcon(GaugeSource::Buff(codename))) = icons.get(press.entity) else {

@@ -1,4 +1,6 @@
 use bevy::animation::graph::{AnimationGraphHandle, AnimationNodeIndex};
+use bevy::animation::transition::AnimationTransitions;
+use bevy::animation::ActiveAnimation;
 use bevy::prelude::*;
 
 use packets::agent::prelude::PlayerPickupAnimation;
@@ -32,6 +34,7 @@ use crate::scenes::{in_playable_world, SceneState};
 use crate::util::mesh::{mirrored, needs_winding_reversal};
 
 pub mod collisions;
+pub mod motion_lock;
 
 /// A player character's run speed as **characterdata** authors it
 /// (`CHAR_CH_MAN*` Speed2 = 50). Every other row shares this scale —
@@ -373,6 +376,7 @@ impl Plugin for PlayerPlugin {
             // even in apps built without the map (test scenes)
             .init_resource::<SroAnimationClips>()
             .add_message::<PlayerMoveOrder>()
+            .init_resource::<motion_lock::HeldMoveOrder>()
             .add_systems(OnEnter(SceneState::WorldSandbox), setup_player)
             .add_systems(
                 Update,
@@ -412,7 +416,15 @@ impl Plugin for PlayerPlugin {
             )
             // Optimistic: start moving on the click; the server response
             // reconciles (or a rejection stops the player) in game_scene.
-            .add_systems(Update, apply_local_move_order.run_if(in_playable_world));
+            .add_systems(Update, apply_local_move_order.run_if(in_playable_world))
+            // A ground click made mid-cast is parked by the click emitter and
+            // written here once the body is free (see `motion_lock`).
+            .add_systems(
+                Update,
+                motion_lock::release_held_move_order
+                    .run_if(in_playable_world)
+                    .run_if(not(player_is_dead)),
+            );
     }
 }
 
@@ -856,6 +868,75 @@ fn build_movement_clip(
     ))
 }
 
+/// How long one body clip blends into the next.
+///
+/// The original cross-fades every action change over 200 ms instead of
+/// cutting; before this every clip switch here was a hard `stop_all()` +
+/// `play()`, so stand↔run, swing→stand, flinches and knockdowns all popped a
+/// frame. Hit keytimes are unaffected: the incoming clip starts at frame 0 at
+/// once, only its weight ramps.
+const CLIP_BLEND: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// A body wrapper's [`AnimationPlayer`] together with the
+/// [`AnimationTransitions`] that blend its clip changes.
+///
+/// Dereferences to the player, so reading the clip state is unchanged; changing
+/// the clip goes through [`BodyAnimItem::switch_to`]. The transitions component
+/// arrives one frame after the wrapper's graph is built (`try_insert`), and
+/// until then a switch falls back to the old hard cut.
+#[derive(bevy::ecs::query::QueryData)]
+#[query_data(mutable)]
+pub(crate) struct BodyAnim {
+    player: &'static mut AnimationPlayer,
+    transitions: Option<&'static mut AnimationTransitions>,
+}
+
+impl std::ops::Deref for BodyAnimItem<'_, '_> {
+    type Target = AnimationPlayer;
+    fn deref(&self) -> &AnimationPlayer {
+        &self.player
+    }
+}
+
+impl std::ops::DerefMut for BodyAnimItem<'_, '_> {
+    fn deref_mut(&mut self) -> &mut AnimationPlayer {
+        &mut self.player
+    }
+}
+
+impl BodyAnimItem<'_, '_> {
+    /// Make `node` the body's only clip, blending out whatever played before.
+    /// Restarts `node` from frame 0, like the `stop_all()` + `play()` it
+    /// replaces.
+    pub(crate) fn switch_to(&mut self, node: AnimationNodeIndex) -> &mut ActiveAnimation {
+        match self.transitions.as_mut() {
+            Some(transitions) => {
+                // The first switch after the transitions arrived: whatever is
+                // playing was started around them (the hard-cut fallback) and
+                // has no fade to ride, so it is cut once instead of lingering
+                // at full weight under the new clip.
+                if transitions.get_main_animation().is_none() {
+                    self.player.stop_all();
+                }
+                transitions.play(&mut self.player, node, CLIP_BLEND)
+            }
+            None => {
+                self.player.stop_all();
+                self.player.play(node)
+            }
+        }
+    }
+
+    /// Stop every clip at once — for a graph swap, where the old node indices
+    /// stop meaning anything and must not be faded.
+    pub(crate) fn reset(&mut self) {
+        self.player.stop_all();
+        if let Some(transitions) = self.transitions.as_mut() {
+            **transitions = AnimationTransitions::new();
+        }
+    }
+}
+
 /// The `wrapper_query` shared by [`update_character_animation`] and
 /// [`drive_character_animation`]: every spawned body wrapper, regardless of who
 /// owns it, matched by [`SpawnedFromResource`] + its [`AnimationPlayer`].
@@ -865,7 +946,7 @@ type CharacterWrapperQuery<'w, 's> = Query<
     (
         Entity,
         &'static SpawnedFromResource,
-        &'static mut AnimationPlayer,
+        BodyAnim,
         &'static mut AnimationGraphHandle,
         Option<&'static mut MovementAnims>,
         Option<&'static OneShotAttack>,
@@ -949,8 +1030,7 @@ fn drive_character_animation(
             if stunned {
                 if let Some(stun) = movement.stun {
                     if movement.current != ANIM_TYPE_STUN {
-                        anim_player.stop_all();
-                        anim_player.play(stun).repeat();
+                        anim_player.switch_to(stun).repeat();
                         movement.current = ANIM_TYPE_STUN;
                     }
                     continue;
@@ -973,8 +1053,7 @@ fn drive_character_animation(
                 ANIM_TYPE_RUN => movement.run,
                 _ => movement.stand,
             };
-            anim_player.stop_all();
-            anim_player.play(node).repeat();
+            anim_player.switch_to(node).repeat();
             movement.current = desired;
             continue;
         }
@@ -1172,9 +1251,16 @@ fn drive_character_animation(
             ANIM_TYPE_RUN => run,
             _ => stand,
         };
-        anim_player.stop_all();
-        anim_player.play(node).repeat();
+        // A new graph renumbers every node: nothing of the old one may fade.
+        anim_player.reset();
+        anim_player.switch_to(node).repeat();
         *graph_handle = AnimationGraphHandle(graph);
+        // Blend every later clip change on this body (see `BodyAnim`).
+        if anim_player.transitions.is_none() {
+            commands
+                .entity(entity)
+                .try_insert(AnimationTransitions::new());
+        }
         // `try_insert`, not `insert` — the rule for every entity command in
         // this module.
         //
@@ -1467,8 +1553,7 @@ fn play_mounted_pose(
                 // again next frame rather than freezing on the wrong pose.
                 continue;
             };
-            anim_player.stop_all();
-            anim_player.play(node).repeat();
+            anim_player.switch_to(node).repeat();
             commands.entity(entity).try_insert(MountedPose(desired));
             // Park the movement path's state so it re-plays stand/run once the
             // rider dismounts — the same sentinel one-shot attacks use.
@@ -1559,8 +1644,7 @@ fn play_attack_swings(
             }
             let attack = &movement.attacks[*cycle % movement.attacks.len()];
             *cycle = cycle.wrapping_add(1);
-            anim_player.stop_all();
-            anim_player.play(attack.node);
+            anim_player.switch_to(attack.node);
             hit_times = Some(attack.hit_times.clone());
             movement.current = u32::MAX;
             // Taking the wrapper over cancels any charge still scheduled on
@@ -1626,12 +1710,36 @@ fn play_skill_swings(
     mut animation_clips: SharedClips,
     mut animation_graphs: ResMut<Assets<AnimationGraph>>,
     transforms: Query<&GlobalTransform>,
-    mut popups: MessageWriter<DamagePopup>,
-    mut pending: ResMut<PendingHits>,
-    mut started: MessageWriter<SkillSwingStarted>,
+    // Grouped to stay under Bevy's 16-parameter limit.
+    (mut popups, mut pending, mut started, skill_effects): (
+        MessageWriter<DamagePopup>,
+        ResMut<PendingHits>,
+        MessageWriter<SkillSwingStarted>,
+        Res<crate::plugins::textdata::ClientSkillEffects>,
+    ),
     mut cycle: Local<usize>,
 ) {
     for swing in swings.read() {
+        // A projectile's hit lands on arrival: every hit below waits out the
+        // flight on top of its keytime (`projectile_flight_secs`).
+        let victim = swing
+            .target
+            .or(swing.damage.as_ref().map(|d| d.target))
+            .and_then(|target| transforms.get(target).ok());
+        let flight_secs = match (
+            transforms.get(swing.owner),
+            victim,
+            skill_effects.get(&swing.codename),
+        ) {
+            (Ok(from), Some(to), Some(entry)) => {
+                crate::plugins::skills::cast::projectile_flight_secs(
+                    entry,
+                    swing.flying_speed,
+                    from.translation().distance(to.translation()),
+                )
+            }
+            _ => 0.0,
+        };
         let mut hit_times: Vec<f32> = Vec::new();
         let mut wrapper_entity = None;
         // The shot clip's own length, so `RunningSwings` can tell "the next
@@ -1713,11 +1821,10 @@ fn play_skill_swings(
                         &mut animation_graphs,
                     )
                 }) {
-                    anim_player.stop_all();
                     // play once (RepeatAnimation::Never) so it holds its
                     // last frame; the ChargingCast guard in
                     // drive_character_animation keeps it from resuming stand
-                    anim_player.play(ready_node.0);
+                    anim_player.switch_to(ready_node.0);
                 }
                 let wait_node = swing.wait_anim_type.and_then(|typ| {
                     resolve_or_add_clip(
@@ -1756,8 +1863,7 @@ fn play_skill_swings(
                 }
             } else if let Some((node, times)) = &shot {
                 // no wind-up: fire the shot immediately
-                anim_player.stop_all();
-                anim_player.play(*node);
+                anim_player.switch_to(*node);
                 movement.current = u32::MAX;
                 // Same reason as `play_attack_swings`: a charge left over from
                 // a superseded cast must not fire a late clip swap.
@@ -1794,7 +1900,7 @@ fn play_skill_swings(
                 .unwrap_or_default();
             let now = time.elapsed_secs_f64();
             for &t in &hit_times {
-                let at = swing.charge_secs + t;
+                let at = swing.charge_secs + t + flight_secs;
                 popups.write(DamagePopup {
                     anchor: damage.target,
                     world,
@@ -1823,6 +1929,7 @@ fn play_skill_swings(
         for q in &swing.popups {
             let mut popup = q.popup.clone();
             popup.delay = swing.charge_secs
+                + flight_secs
                 + hit_times
                     .get(q.hit_index)
                     .copied()
@@ -1845,6 +1952,7 @@ fn play_skill_swings(
                 target: swing.target.or(swing.damage.as_ref().map(|d| d.target)),
                 flying_speed: swing.flying_speed,
                 instance: swing.instance,
+                flight_secs,
             });
         }
     }
@@ -1885,7 +1993,7 @@ enum ChargingPhase {
 fn advance_charging_casts(
     time: Res<Time>,
     mut commands: Commands,
-    mut charging: Query<(Entity, &mut ChargingCast, &mut AnimationPlayer)>,
+    mut charging: Query<(Entity, &mut ChargingCast, BodyAnim)>,
 ) {
     for (entity, mut charge, mut player) in charging.iter_mut() {
         if !charge.timer.tick(time.delta()).just_finished() {
@@ -1897,17 +2005,17 @@ fn advance_charging_casts(
                 shot_node,
                 shot_secs,
             } => {
+                // The casting pose loops until the shot: a cast longer than
+                // its wait clip used to freeze on the clip's last frame.
                 if let Some(node) = wait_node {
-                    player.stop_all();
-                    player.play(node);
+                    player.switch_to(node).repeat();
                 }
                 charge.timer = Timer::from_seconds(shot_secs.max(0.0), TimerMode::Once);
                 charge.next = ChargingPhase::Shot { shot_node };
             }
             ChargingPhase::Shot { shot_node } => match shot_node {
                 Some(node) => {
-                    player.stop_all();
-                    player.play(node);
+                    player.switch_to(node);
                     commands.entity(entity).try_remove::<ChargingCast>();
                 }
                 // no shot clip: end the one-shot so stand/run resumes
@@ -2057,17 +2165,16 @@ fn interrupt_incapacitated_casts(
                 continue;
             }
             info!("skills: interrupting cast of a stunned entity");
-            anim_player.stop_all();
             // Straight into the dizzy loop where the group has one, so the
             // cancelled cast does not flash a frame of stand before
             // `drive_character_animation` puts the body there anyway.
             match movement.stun {
                 Some(stun) => {
-                    anim_player.play(stun).repeat();
+                    anim_player.switch_to(stun).repeat();
                     movement.current = ANIM_TYPE_STUN;
                 }
                 None => {
-                    anim_player.play(movement.stand).repeat();
+                    anim_player.switch_to(movement.stand).repeat();
                     movement.current = ANIM_TYPE_STAND;
                 }
             }
@@ -2129,8 +2236,7 @@ fn play_pickup_animations(
             if !may_take_body(running.map(|r| r.0), ClipPriority::Action) {
                 continue;
             }
-            anim_player.stop_all();
-            anim_player.play(pickup);
+            anim_player.switch_to(pickup);
             movement.current = u32::MAX;
             commands
                 .entity(entity)
@@ -2235,8 +2341,7 @@ fn play_hit_reactions(
             // not react — playing DAMAGE1/2 would stand it back up mid-fall.
             if let Ok(mut down) = knocked.get_mut(entity) {
                 if let Some(node) = down.damage {
-                    anim_player.stop_all();
-                    anim_player.play(node);
+                    anim_player.switch_to(node);
                     down.phase = DownPhase::Flinching;
                 }
                 break;
@@ -2246,8 +2351,7 @@ fn play_hit_reactions(
             }
             let node = movement.damage[*cycle % movement.damage.len()];
             *cycle = cycle.wrapping_add(1);
-            anim_player.stop_all();
-            anim_player.play(node);
+            anim_player.switch_to(node);
             movement.current = u32::MAX;
             commands
                 .entity(entity)
@@ -2477,8 +2581,7 @@ fn play_knockdowns(
                 get_up,
                 die,
             };
-            anim_player.stop_all();
-            anim_player.play(enter);
+            anim_player.switch_to(enter);
             // Park the movement sentinel exactly like the one-shot path, so
             // `drive_character_animation` replays stand/run when this ends.
             movement.current = u32::MAX;
@@ -2509,7 +2612,7 @@ fn advance_knockdowns(
     time: Res<Time>,
     mut wrappers: Query<(
         Entity,
-        &mut AnimationPlayer,
+        BodyAnim,
         &mut KnockedDown,
         Option<&mut MovementAnims>,
     )>,
@@ -2565,18 +2668,17 @@ fn advance_knockdowns(
         match step {
             Step::Wait => {}
             Step::Lie(prone) => {
-                anim_player.stop_all();
-                anim_player.play(prone).repeat();
+                anim_player.switch_to(prone).repeat();
                 down.phase = DownPhase::Prone;
             }
             Step::Rise(get_up) => {
-                anim_player.stop_all();
-                anim_player.play(get_up);
+                anim_player.switch_to(get_up);
                 down.phase = DownPhase::GettingUp;
             }
             Step::Done => {
                 commands.entity(entity).try_remove::<KnockedDown>();
-                anim_player.stop_all();
+                // The get-up clip is left on its last frame: the movement
+                // path's next switch blends stand/run in from it.
                 if let Some(mut movement) = movement {
                     // Re-arm the sentinel so the movement path picks stand/run
                     // up again on the next frame.
@@ -2621,8 +2723,7 @@ fn play_death_animations(
             // Without a die clip keep whatever plays (usually stand) rather
             // than stopping into a bind pose.
             if let Some(die) = down_die.or_else(|| movement.and_then(|m| m.die)) {
-                anim_player.stop_all();
-                anim_player.play(die);
+                anim_player.switch_to(die);
             }
             // The knockdown sequence is over either way — nothing gets up.
             commands
@@ -2985,8 +3086,7 @@ fn cancel_swings(
                 continue;
             }
             debug!("skills: retracting the swing of a refused cast");
-            anim_player.stop_all();
-            anim_player.play(movement.stand).repeat();
+            anim_player.switch_to(movement.stand).repeat();
             movement.current = ANIM_TYPE_STAND;
             commands
                 .entity(entity)

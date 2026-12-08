@@ -67,13 +67,12 @@ pub struct GateVolumeNeeded;
 
 /// The buffs a remote entity carried in its spawn record, as `ref_skill_id`s in
 /// wire order (`net/reader.rs`'s character-state block: a `u8` count followed by
-/// that many `ActiveBuff` entries). Only the skill ids are kept: they are what
-/// resolves an icon through `ClientSkillData`, whereas the entry's `duration`
-/// would need a per-entity timer nothing ticks today.
+/// that many `ActiveBuff` entries). Only the skill ids are kept.
 ///
-/// Distinct from [`crate::plugins::skills::status::ActiveBuffs`], which owns
-/// spawned aura effects and expiry timers for the local player. This is the
-/// remote, display-only view.
+/// A spawn-time seed, not a live view: `skills::status::apply_network_buffs`
+/// adopts these into [`crate::plugins::skills::status::ActiveBuffs`] (aura
+/// effects, expiry, 0xB0BD/0xB072 updates) on the frame it is added, and
+/// everything that displays buffs reads that list.
 #[derive(Component, Clone, Debug, Default, PartialEq, Eq)]
 pub struct RemoteBuffs(pub Vec<u32>);
 

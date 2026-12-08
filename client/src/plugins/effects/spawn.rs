@@ -149,10 +149,7 @@ pub fn sync_animation_effects(
     )>,
 ) {
     for (entity, player, library, effects, mut active, skeleton) in &mut wrappers {
-        let playing = library
-            .entries
-            .iter()
-            .find(|entry| player.is_playing_animation(entry.node));
+        let playing = library.showing(player);
         if playing.map(|entry| entry.node) == active.node {
             continue;
         }

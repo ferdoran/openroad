@@ -32,10 +32,10 @@ use crate::plugins::hud::gauge::{gauge, gauge_fill_width, GaugeArt};
 use crate::plugins::hud::player_mini_info::PlayerVitals;
 use crate::plugins::hud::scale::hud_scale;
 use crate::plugins::net::entities::{
-    CharacterRef, DisplayName, EntityAilments, EntityVitals, MonsterRarity, RemoteBuffs,
-    RemoteEntity,
+    CharacterRef, DisplayName, EntityAilments, EntityVitals, MonsterRarity, RemoteEntity,
 };
-use crate::plugins::textdata::{ClientCharacterData, ClientSkillData, ClientUiStrings};
+use crate::plugins::skills::status::ActiveBuffs;
+use crate::plugins::textdata::{ClientCharacterData, ClientUiStrings};
 use crate::plugins::ui_v2::style::ImageButtonStyle;
 use crate::plugins::ui_v2::widgets::label;
 
@@ -611,12 +611,16 @@ pub fn update_target_window(
 
 /// The icons a buff list renders, in wire order. Split out from the system so
 /// the "no cap, no padding" rule of the descriptor's `0,0` size is testable:
-/// the result is exactly as long as the ids that resolve to an icon.
-fn buff_icons(ids: &[u32], icon_for: impl Fn(u32) -> Option<String>) -> Vec<String> {
-    ids.iter().filter_map(|id| icon_for(*id)).collect()
+/// the result is exactly as long as the buffs that resolve to an icon.
+fn buff_icons(icons: impl IntoIterator<Item = Option<String>>) -> Vec<String> {
+    icons.into_iter().flatten().collect()
 }
 
-/// Fill the `CIFBuffViewer` row from the selected target's [`RemoteBuffs`].
+/// Fill the `CIFBuffViewer` row from the selected target's live
+/// [`ActiveBuffs`] — the list 0xB0BD/0xB072 keep current, seeded from the
+/// spawn record (`skills::status::apply_network_buffs`). It used to read the
+/// spawn record's id list alone, which nothing ever updated, so the row
+/// showed whatever the target wore when it came into view.
 ///
 /// The row is rebuilt only when the id list changes (the same `Local`
 /// signature the magic state board uses), and it is built from the list alone:
@@ -625,25 +629,23 @@ fn buff_icons(ids: &[u32], icon_for: impl Fn(u32) -> Option<String>) -> Vec<Stri
 /// icon contributes no node, so nothing is drawn that we cannot source.
 pub fn update_target_buff_row(
     selected: Res<SelectedEntity>,
-    skill_data: Option<Res<ClientSkillData>>,
     asset_server: Res<AssetServer>,
-    targets: Query<&RemoteBuffs>,
+    targets: Query<&ActiveBuffs>,
     ailing: Query<&EntityAilments>,
     rows: Query<Entity, With<TwBuffRow>>,
-    mut shown: Local<(Vec<u32>, u32)>,
+    mut shown: Local<(Vec<String>, u32)>,
     mut commands: Commands,
 ) {
     let Ok(row) = rows.single() else {
         return;
     };
-    let wanted: Vec<u32> = selected
+    let wanted: Vec<String> = selected
         .0
         .and_then(|entity| targets.get(entity).ok())
-        .map(|buffs| buffs.0.clone())
+        .map(|buffs| buff_icons(buffs.0.iter().map(|buff| buff.icon.clone())))
         .unwrap_or_default();
     // Debuffs come off the 0x3057 bad-status mask, the only live per-entity
-    // ailment source (`RemoteBuffs` is the spawn record's skill buffs and is
-    // never updated after spawn).
+    // ailment source.
     let ailments = selected
         .0
         .and_then(|entity| ailing.get(entity).ok())
@@ -654,16 +656,11 @@ pub fn update_target_buff_row(
     }
 
     let side = Val::Px(ICON_SIZE * hud_scale());
-    let icons = buff_icons(&wanted, |id| {
-        skill_data
-            .as_ref()
-            .and_then(|data| data.get(&(id as i32)))
-            .and_then(|row| row.icon_path())
-    });
     // buffs first, then debuffs — the authored board keeps BLESS above CURSE
     // (`hud/magic_state_board.rs`), so the same order reads consistently here
-    let icons: Vec<String> = icons
-        .into_iter()
+    let icons: Vec<String> = wanted
+        .iter()
+        .cloned()
         .chain(ailments.ailments().map(|a| a.icon_path()))
         .collect();
     commands
@@ -775,14 +772,15 @@ mod tests {
     #[test]
     fn buff_icons_follow_the_list_length_with_no_cap_and_no_padding() {
         let lookup = |id: u32| (id != 7).then(|| format!("media://icon/{id}.ddj"));
-        assert!(buff_icons(&[], lookup).is_empty());
-        assert_eq!(buff_icons(&[1, 2, 3], lookup).len(), 3);
+        let icons = |ids: &[u32]| buff_icons(ids.iter().map(|&id| lookup(id)));
+        assert!(icons(&[]).is_empty());
+        assert_eq!(icons(&[1, 2, 3]).len(), 3);
         // the unresolvable id contributes nothing rather than an empty slot
-        assert_eq!(buff_icons(&[1, 7, 3], lookup).len(), 2);
+        assert_eq!(icons(&[1, 7, 3]).len(), 2);
         // 64 buffs are 64 icons — a slot count would show up here
         let many: Vec<u32> = (100..164).collect();
-        assert_eq!(buff_icons(&many, lookup).len(), many.len());
-        assert_eq!(buff_icons(&[5], lookup)[0], "media://icon/5.ddj");
+        assert_eq!(icons(&many).len(), many.len());
+        assert_eq!(icons(&[5])[0], "media://icon/5.ddj");
     }
 
     /// The row is a pure function of the buff list: no buffs, no children —

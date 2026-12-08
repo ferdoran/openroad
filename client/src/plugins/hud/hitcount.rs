@@ -48,7 +48,57 @@ pub struct ActivePopup {
     anchor: Entity,
     /// Last known anchor head point (kept when the anchor despawns).
     world: Vec3,
+    /// What this popup shows, for the stacking gap a newer one opens above it.
+    kind: PopupKind,
+    /// Extra height above the normal rise, opened by newer numbers on the same
+    /// anchor ([`stack_gap`]), in reference px.
+    lift: f32,
+    /// What `lift` eases toward.
+    lift_target: f32,
 }
+
+/// The three shapes a popup takes, which set how much room it needs above.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum PopupKind {
+    Normal,
+    Critical,
+    Blocked,
+}
+
+impl PopupKind {
+    fn of(popup: &DamagePopup) -> Self {
+        if popup.blocked {
+            PopupKind::Blocked
+        } else if popup.critical {
+            PopupKind::Critical
+        } else {
+            PopupKind::Normal
+        }
+    }
+}
+
+/// How far a new number pushes the numbers already floating over the same
+/// target, keyed by the NEWEST existing one's kind (the one nearest the
+/// spawn point), in the original's 1600x1200 reference pixels.
+///
+/// Origin: the original client's behaviour — every live number on that target
+/// moves up by this gap when another spawns, so a multi-hit chain reads as a
+/// column instead of digits printed over each other. Before this all popups
+/// rose from the same point and a 4-hit skill stacked its numbers into one
+/// smudge. A critical carries its word under the digits, hence the double gap.
+fn stack_gap(newest: PopupKind) -> f32 {
+    match newest {
+        PopupKind::Normal => 40.0,
+        PopupKind::Critical => 80.0,
+        PopupKind::Blocked => 50.0,
+    }
+}
+
+/// Height of the reference screen [`stack_gap`] is measured in.
+const STACK_REFERENCE_HEIGHT: f32 = 1200.0;
+/// How quickly a pushed number eases to its new height (per second); fast
+/// enough to read as "making room", not as a second rise.
+const STACK_EASE_PER_SEC: f32 = 12.0;
 
 /// The digit/critical image handles per [`HitcountSet`].
 #[derive(Resource)]
@@ -212,7 +262,15 @@ pub fn update_hitcounts(
     children: Query<&Children>,
     mut glyphs: GlyphQuery,
     mut pending: Local<Vec<PendingPopup>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
+    let stack_scale = windows
+        .single()
+        .map_or(1.0, |w| w.height() / STACK_REFERENCE_HEIGHT);
+    // Popups released this frame, newest last: their `ActivePopup` is still a
+    // queued insert, invisible to the slot query, so stacking among them is
+    // tracked here.
+    let mut released: Vec<(Entity, Entity, PopupKind, f32)> = Vec::new();
     let Some(assets) = assets else {
         popups.clear();
         pending.clear();
@@ -289,11 +347,53 @@ pub fn update_hitcounts(
                 None => node.display = Display::None,
             }
         }
+        // Make room: push every live number over this anchor up by the gap
+        // its newest one needs.
+        let kind = PopupKind::of(&popup);
+        let newest = slots
+            .iter()
+            .filter_map(|(_, _, _, active)| active)
+            .filter(|active| active.anchor == popup.anchor)
+            .min_by(|a, b| a.age.total_cmp(&b.age))
+            .map(|active| active.kind);
+        let newest = released
+            .iter()
+            .rev()
+            .find(|(_, anchor, _, _)| *anchor == popup.anchor)
+            .map(|(_, _, kind, _)| *kind)
+            .or(newest);
+        if let Some(newest) = newest {
+            let gap = stack_gap(newest);
+            for (_, _, _, active) in slots.iter_mut() {
+                if let Some(mut active) = active.filter(|a| a.anchor == popup.anchor) {
+                    active.lift_target += gap;
+                }
+            }
+            for entry in released.iter_mut().filter(|e| e.1 == popup.anchor) {
+                entry.3 += gap;
+            }
+        }
+        released.push((slot, popup.anchor, kind, 0.0));
         commands.entity(slot).insert(ActivePopup {
             age: 0.0,
             anchor: popup.anchor,
             world: base + Vec3::Y * HEAD_OFFSET,
+            kind,
+            lift: 0.0,
+            lift_target: 0.0,
         });
+    }
+    // Same-frame releases start already pushed by the ones after them.
+    for (slot, _, _, lift) in released {
+        if lift > 0.0 {
+            commands
+                .entity(slot)
+                .entry::<ActivePopup>()
+                .and_modify(move |mut a| {
+                    a.lift = lift;
+                    a.lift_target = lift;
+                });
+        }
     }
 
     // --- age, follow, project, fade ---
@@ -324,8 +424,10 @@ pub fn update_hitcounts(
             continue;
         };
         let t = active.age / LIFETIME;
+        let ease = (STACK_EASE_PER_SEC * time.delta_secs()).min(1.0);
+        active.lift += (active.lift_target - active.lift) * ease;
         // ease-out rise: fast at spawn, settling near the top
-        let rise = RISE_PX * t * (2.0 - t);
+        let rise = RISE_PX * t * (2.0 - t) + active.lift * stack_scale;
         node.left = Val::Px(px.x);
         node.top = Val::Px(px.y - rise);
         let alpha = ((1.0 - t) / (1.0 - FADE_START)).min(1.0);
