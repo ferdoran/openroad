@@ -321,7 +321,7 @@ fn shape_mismatch_error<T: serde::de::DeserializeOwned>(config: Config) -> confi
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Renaming `autologin:` to `dev_fast_login:` must not silently disable a

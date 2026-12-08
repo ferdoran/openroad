@@ -357,6 +357,9 @@ fn main() {
                 plugins::animation_culling::AnimationCullingPlugin,
                 // re-poses far rigs every 2nd/4th frame (graphics.animation_lod)
                 plugins::animation_lod::AnimationLodPlugin,
+                // leaves the static world's culling to the GPU
+                // (graphics.gpu_only_culling)
+                plugins::gpu_culling::GpuCullingPlugin,
                 // animation-keyed SFX from the .bsr mod palette (Sound ModData);
                 // skips rigs the culling above has paused
                 plugins::animation_sounds::AnimationSoundsPlugin,

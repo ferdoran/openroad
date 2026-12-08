@@ -138,6 +138,14 @@ pub struct GraphicsSettings {
     /// that. Restart-only.
     #[serde(default)]
     pub occlusion_culling: bool,
+    /// Leave the static world's frustum and distance culling (terrain groups,
+    /// foliage, map-object parts) to the GPU alone (`plugins/gpu_culling.rs`):
+    /// Bevy's GPU preprocessing culls them anyway, so the per-frame CPU pass
+    /// over them is skipped. Only where the GPU culls (Vulkan, Metal; not
+    /// DX12 or GL), ignored otherwise. Off (the default) until it measures as a
+    /// win, like `occlusion_culling`. Applies to regions loaded afterwards.
+    #[serde(default)]
+    pub gpu_only_culling: bool,
 }
 
 /// Which water shader the streamed water planes use.

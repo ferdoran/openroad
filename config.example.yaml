@@ -457,6 +457,12 @@ graphics:
   # measures as a win in a town; it adds a depth-pyramid pass every frame.
   # Restart-only.
   occlusion_culling: false
+  # Leave the static world's culling (terrain, foliage, map objects) to the GPU
+  # alone: Bevy's GPU culling already tests them, so the CPU pass over them each
+  # frame is skipped. Only where the GPU culls (Vulkan or Metal, the same log
+  # line); ignored otherwise. Off until it measures as a win. Applies to regions
+  # loaded afterwards.
+  gpu_only_culling: false
 # Combat presentation.
 combat:
   # Seconds a knocked-down body lies there (DOWN_RM, anim type 63) between the
