@@ -320,6 +320,54 @@ pub fn log_item_use_response(
     }
 }
 
+/// Two refusal packets for one press (the 0xB074 ack and a failed 0xB070) land
+/// within a round trip of each other; one notice covers both. Origin: the
+/// send→ack p90 in the captures is 219 ms (`combat::action_slot`), so half a
+/// second is past any pair and short of a deliberate re-press.
+const REFUSAL_NOTICE_DEDUPE_SECS: f64 = 0.5;
+
+/// Tell the player when the server refuses an action, instead of only logging
+/// it: a refused cast used to look exactly like a dropped keypress.
+///
+/// The refusal's `u16` is the original's notice id, and no table mapping those
+/// ids to `textuisystem` keys is decoded yet (`packets` `ACTION_ERROR_*`), so —
+/// the same choice as the item-use refusal above — the notice carries the raw
+/// code the player can quote back. **Invented copy, stated deviation (ADR
+/// 0009):** a plain sentence until the id table is known. The slot-busy
+/// rejection (`01 02`) is not reported: the action slot re-sends it by itself.
+pub fn report_refused_actions(
+    time: Res<Time>,
+    mut acks: MessageReader<packets::agent::prelude::ObjectActionResponse>,
+    mut updates: MessageReader<packets::agent::prelude::ObjectActionUpdate>,
+    mut history: ResMut<ChatHistory>,
+    mut toasts: MessageWriter<ShowToast>,
+    mut last_notice: Local<Option<f64>>,
+) {
+    use packets::agent::prelude::{ObjectActionResponse, ObjectActionUpdate};
+    let refused = acks
+        .read()
+        .filter_map(|ack| match ack {
+            ObjectActionResponse::Failed { error, .. } => Some(*error),
+            _ => None,
+        })
+        .chain(updates.read().filter_map(|update| match update {
+            ObjectActionUpdate::Failure { error } => Some(*error),
+            _ => None,
+        }))
+        .last();
+    let Some(error) = refused else {
+        return;
+    };
+    let now = time.elapsed_secs_f64();
+    if last_notice.is_some_and(|at| now - at < REFUSAL_NOTICE_DEDUPE_SECS) {
+        return;
+    }
+    *last_notice = Some(now);
+    let text = format!("The server refused this action (code {error:#06x}).");
+    toasts.write(ShowToast::new(ToastKind::Notice, text.clone()));
+    history.push(ChatLine::system(text));
+}
+
 /// Play the configured particle effect on the player when the server confirms
 /// an item use (0xB04C success).
 ///

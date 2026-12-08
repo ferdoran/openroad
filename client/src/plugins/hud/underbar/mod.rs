@@ -31,6 +31,11 @@ impl Plugin for UnderbarPlugin {
             .add_message::<cast::UseItemRequest>()
             .add_systems(OnEnter(SceneState::GameWorld), ui::spawn_underbar)
             .add_systems(OnExit(SceneState::GameWorld), ui::cleanup_underbar)
+            // GameWorld only: the refusal packets exist only with a server.
+            .add_systems(
+                Update,
+                cast::report_refused_actions.run_if(in_state(SceneState::GameWorld)),
+            )
             .add_systems(
                 Update,
                 (

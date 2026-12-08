@@ -10,7 +10,8 @@ use crate::plugins::cursor::GameCursorCamera;
 use crate::plugins::hud::death::player_is_dead;
 use crate::plugins::hud::inventory::model::InventoryState;
 use crate::plugins::nav::NavMeshRaycast;
-use crate::plugins::player::PlayerMoveOrder;
+use crate::plugins::player::motion_lock::{player_mid_cast, HeldMoveOrder};
+use crate::plugins::player::{CastingWrappers, Player, PlayerMoveOrder};
 
 /// World-space edge length of the cursor decal.
 const CURSOR_DECAL_SIZE: f32 = 16.0;
@@ -118,6 +119,15 @@ fn place_decal_on_click(
     mut move_orders: MessageWriter<PlayerMoveOrder>,
     mut decals: Query<(&mut Transform, &mut Visibility), With<CursorDecal>>,
     mut pressed_on_entity: Local<bool>,
+    // The motion lock: absent in scenes built without the player plugin,
+    // where nothing ever casts.
+    (time, held, players, children, casting): (
+        Res<Time>,
+        Option<ResMut<HeldMoveOrder>>,
+        Query<Entity, With<Player>>,
+        Query<&Children>,
+        CastingWrappers,
+    ),
 ) {
     // Selection/attack reacts on *press* while movement reacts on *release*
     // (same edge as cursor/interactions/terrain.rs) — so a press that began
@@ -156,9 +166,19 @@ fn place_decal_on_click(
         return;
     }
 
-    // Issue a move order; whether it's applied locally (sandbox) or sent to the
-    // server (in-game) is decided downstream.
-    move_orders.write(PlayerMoveOrder(hit.point));
+    // Mid-cast the original only stores the click and walks once the skill's
+    // action ends (`player::motion_lock`). The decal still moves, so the
+    // player sees the click was taken.
+    match held {
+        Some(mut held) if player_mid_cast(&players, &children, &casting) => {
+            held.hold(hit.point, time.elapsed_secs_f64());
+        }
+        // Issue a move order; whether it's applied locally (sandbox) or sent
+        // to the server (in-game) is decided downstream.
+        _ => {
+            move_orders.write(PlayerMoveOrder(hit.point));
+        }
+    }
 
     for (mut transform, mut visibility) in decals.iter_mut() {
         transform.translation = hit.point;

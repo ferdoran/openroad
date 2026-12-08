@@ -143,6 +143,9 @@ pub struct SkillSwingStarted {
     /// [`track_skill_swing_timing`] file this swing's resolved timing under
     /// the right key ([`SkillSwingTimings`]).
     pub instance: Option<u32>,
+    /// The projectile's flight time at launch, if the cast flies one
+    /// ([`projectile_flight_secs`]).
+    pub flight_secs: f32,
 }
 
 /// A skill emission flying from the caster toward its target (`AT_MOV_*`
@@ -226,6 +229,84 @@ impl SkillCooldowns {
     pub fn ready(&self, skill_id: u32, now: f64) -> bool {
         self.0.get(&skill_id).is_none_or(|&at| now >= at)
     }
+
+    /// Seconds until `skill_id` is ready again (0 when it already is).
+    pub fn remaining(&self, skill_id: u32, now: f64) -> f64 {
+        self.0.get(&skill_id).map_or(0.0, |&at| (at - now).max(0.0))
+    }
+}
+
+/// How early a press may land before its skill's cooldown ends and still be
+/// honoured instead of dropped.
+///
+/// **Stated deviation (ADR 0009).** Nothing records the original dropping or
+/// keeping an early press; the rationale is feel. Players press as a cooldown
+/// runs out, and a press 100 ms early used to vanish (logged, never sent), so
+/// the skill had to be pressed again. 0.4 s covers the p90 send→ack round trip
+/// in the captures (219 ms, see `combat::action_slot::ACK_TIMEOUT_SECS`) plus
+/// the anticipation of a press timed to the sweep, and stays short enough that
+/// a press made well before the cooldown is still refused.
+pub const PRESS_QUEUE_WINDOW_SECS: f64 = 0.4;
+
+/// A skill press made just before its cooldown ended, held until it ends.
+///
+/// One slot: a newer press of any skill replaces it (the player's latest
+/// intent wins, the same rule as [`ActionSlot`]), and a ground click drops it.
+#[derive(Resource, Default)]
+pub struct QueuedPress(Option<HeldPress>);
+
+struct HeldPress {
+    skill_id: u32,
+    target: Option<Entity>,
+    fire_at: f64,
+}
+
+impl QueuedPress {
+    /// Hold `skill_id` until `fire_at`.
+    pub fn hold(&mut self, skill_id: u32, target: Option<Entity>, fire_at: f64) {
+        self.0 = Some(HeldPress {
+            skill_id,
+            target,
+            fire_at,
+        });
+    }
+
+    /// Drop whatever is held.
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    /// The held press, once its time has come.
+    fn take_due(&mut self, now: f64) -> Option<CastRequest> {
+        if self.0.as_ref().is_some_and(|held| now >= held.fire_at) {
+            self.0.take().map(|held| CastRequest {
+                skill_id: held.skill_id,
+                target: held.target,
+            })
+        } else {
+            None
+        }
+    }
+}
+
+/// Re-issue a held press once its cooldown has run out, or drop it when the
+/// player clicked the ground since (walking away cancels the intent, the same
+/// as for the action slot).
+pub fn release_queued_press(
+    time: Res<Time>,
+    mut queued: ResMut<QueuedPress>,
+    moves: Option<Res<bevy::ecs::message::Messages<crate::plugins::player::PlayerMoveOrder>>>,
+    mut move_cursor: Local<
+        bevy::ecs::message::MessageCursor<crate::plugins::player::PlayerMoveOrder>,
+    >,
+    mut requests: MessageWriter<CastRequest>,
+) {
+    if moves.is_some_and(|m| move_cursor.read(&m).count() > 0) {
+        queued.clear();
+    }
+    if let Some(request) = queued.take_due(time.elapsed_secs_f64()) {
+        requests.write(request);
+    }
 }
 
 /// How long an emission wrapper outlives its start moment before cleanup —
@@ -262,6 +343,29 @@ const PROJECTILE_FLIGHT_SECS: f32 = 0.35;
 ///
 /// Ramped rows (`250,300`, `230,0`) keep only the start speed — constant-speed
 /// flight is the existing simplification, not something changed here.
+/// How long a cast's projectile flies before it reaches a victim `distance`
+/// away: its first SHOT-phase `AT_MOV_*` emission's flight, `0.0` when the
+/// cast flies nothing.
+///
+/// Hits are timed to it because the original lands a projectile's hit when the
+/// projectile arrives. Damage used to land on the launch keytime, so a bow shot
+/// at range showed its number and flinch before the arrow got there. Same
+/// speed rule as the flying effect itself ([`projectile_speed`]), so number
+/// and arrow agree.
+pub fn projectile_flight_secs(
+    entry: &crate::assets::textdata::skilleffect::SkillEntry,
+    flying_speed: Option<f32>,
+    distance: f32,
+) -> f32 {
+    entry
+        .emissions
+        .iter()
+        .find(|em| em.phase == EffectPhase::Shot && em.act_type.starts_with("AT_MOV"))
+        .map_or(0.0, |em| {
+            distance / projectile_speed(em.mov_speed, flying_speed, distance)
+        })
+}
+
 fn projectile_speed(mov_speed: f32, flying_speed: Option<f32>, distance: f32) -> f32 {
     if mov_speed > 0.0 {
         return mov_speed;
@@ -431,6 +535,10 @@ pub struct SwingTiming {
     pub started_at: f64,
     pub charge_secs: f32,
     pub hit_times: Vec<f32>,
+    /// A projectile's flight from launch to the victim, added after each hit
+    /// keytime: the hit lands when the projectile ARRIVES, not when it leaves
+    /// ([`projectile_flight_secs`]). `0.0` for melee.
+    pub flight_secs: f32,
 }
 
 /// Correlates a swing's resolved timing to a server cast-instance id, so a
@@ -650,6 +758,7 @@ pub fn track_skill_swing_timing(
             started_at: now,
             charge_secs: swing.charge_secs,
             hit_times: swing.hit_times.clone(),
+            flight_secs: swing.flight_secs,
         };
         running.begin(
             swing.owner,
@@ -1014,13 +1123,14 @@ pub fn dispatch_casts(
     mut player_vitals: ResMut<PlayerVitals>,
     // Grouped: Bevy tops out at 16 system params and this one sits at the
     // limit, so the cast's bookkeeping resources travel as one tuple.
-    (mut cooldowns, mut resume, mut active, mut slot, mut chain, mut predicted): (
+    (mut cooldowns, mut resume, mut active, mut slot, mut chain, mut predicted, mut queued): (
         ResMut<SkillCooldowns>,
         ResMut<AutoAttackResume>,
         ResMut<ActiveAttack>,
         ResMut<ActionSlot>,
         ResMut<ChainCast>,
         ResMut<PredictedCasts>,
+        ResMut<QueuedPress>,
     ),
     mut swings: MessageWriter<SkillSwing>,
     mut commands: Commands,
@@ -1035,6 +1145,8 @@ pub fn dispatch_casts(
         liveness,
     } = lookups;
     for request in requests.read() {
+        // Any press is newer than the one held for its cooldown.
+        queued.clear();
         let Some(local) = local.as_deref() else {
             // self-buffs/imbues must go out untargeted: aiming them at the
             // selected monster is a plausible server-side rejection cause
@@ -1054,7 +1166,16 @@ pub fn dispatch_casts(
                 // 0x7074; the server arbitrates.
                 let now = time.elapsed_secs_f64();
                 if !cooldowns.ready(request.skill_id, now) {
-                    info!("skills: {} still on cooldown", row.code_name());
+                    let remaining = cooldowns.remaining(request.skill_id, now);
+                    if remaining <= PRESS_QUEUE_WINDOW_SECS {
+                        debug!(
+                            "skills: {} ready in {remaining:.2}s — holding the press",
+                            row.code_name()
+                        );
+                        queued.hold(request.skill_id, request.target, now + remaining);
+                    } else {
+                        info!("skills: {} still on cooldown", row.code_name());
+                    }
                     continue;
                 }
                 // The gate the offline branch has always had (`hp > 0` at the
@@ -2491,11 +2612,33 @@ mod tests {
             instance: None,
         }
     }
+    /// A press inside the queue window is held until the cooldown ends, then
+    /// handed back as an ordinary request; a newer press drops it.
+    #[test]
+    fn an_early_press_is_held_until_the_cooldown_ends() {
+        let mut cooldowns = SkillCooldowns::default();
+        cooldowns.0.insert(7, 10.3);
+        let remaining = cooldowns.remaining(7, 10.0);
+        assert!((remaining - 0.3).abs() < 1e-9);
+        assert!(remaining <= PRESS_QUEUE_WINDOW_SECS);
+        let mut queued = QueuedPress::default();
+        queued.hold(7, None, 10.0 + remaining);
+        assert!(queued.take_due(10.2).is_none());
+        let request = queued.take_due(10.3).expect("due at the cooldown end");
+        assert_eq!(request.skill_id, 7);
+        assert!(queued.take_due(10.4).is_none(), "released once only");
+
+        queued.hold(7, None, 11.0);
+        queued.clear();
+        assert!(queued.take_due(12.0).is_none());
+    }
+
     fn timing_with_hits(started_at: f64, hits: &[f32]) -> SwingTiming {
         SwingTiming {
             started_at,
             charge_secs: 0.0,
             hit_times: hits.to_vec(),
+            flight_secs: 0.0,
         }
     }
 

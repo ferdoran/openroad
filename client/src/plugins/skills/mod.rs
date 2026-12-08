@@ -163,6 +163,7 @@ impl Plugin for SkillsPlugin {
             .init_resource::<cast::SkillSwingTimings>()
             .init_resource::<cast::PendingSwings>()
             .init_resource::<cast::RunningSwings>()
+            .init_resource::<cast::QueuedPress>()
             .add_message::<cast::CastRequest>()
             .add_message::<cast::SkillSwing>()
             .add_message::<cast::SkillSwingStarted>()
@@ -177,6 +178,14 @@ impl Plugin for SkillsPlugin {
             .add_systems(
                 Update,
                 track_equipped_weapon.run_if(in_state(SceneState::GameWorld)),
+            )
+            // Outside the tuple below for the same arity reason; before
+            // dispatch so a released press goes out in the same frame.
+            .add_systems(
+                Update,
+                cast::release_queued_press
+                    .before(cast::dispatch_casts)
+                    .run_if(in_skill_scenes),
             )
             .add_systems(
                 Update,

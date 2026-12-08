@@ -67,7 +67,8 @@ pub struct BuffInstance {
     pub instance_id: Option<u32>,
 }
 
-/// The entity's active self-buffs (the local player today).
+/// An entity's active buffs: the local player's and, online, every networked
+/// entity's (0xB0BD/0xB072 and the spawn record keep them current).
 #[derive(Component, Default)]
 pub struct ActiveBuffs(pub Vec<BuffInstance>);
 
@@ -308,7 +309,15 @@ pub(crate) fn push_buff_instance(
         }
         active.0.push(instance);
     } else {
-        commands.entity(owner).insert(ActiveBuffs(vec![instance]));
+        // Through the deferred entry, not `insert`: a second buff for the same
+        // new owner in the same frame (a spawn record carrying several) would
+        // otherwise overwrite the first, since `get_mut` above cannot see a
+        // component that is still a queued command.
+        commands
+            .entity(owner)
+            .entry::<ActiveBuffs>()
+            .or_default()
+            .and_modify(move |mut active| active.0.push(instance));
     }
 }
 
@@ -331,6 +340,10 @@ const PERMANENT_BUFF_SECS: f32 = 24.0 * 3600.0;
 pub fn apply_network_buffs(
     mut adds: MessageReader<packets::agent::prelude::BuffAdd>,
     mut removes: MessageReader<packets::agent::prelude::BuffRemove>,
+    spawned: Query<
+        (Entity, &crate::plugins::net::entities::RemoteBuffs),
+        Added<crate::plugins::net::entities::RemoteBuffs>,
+    >,
     net: Res<crate::plugins::net::entities::NetworkEntities>,
     skill_data: Res<ClientSkillData>,
     skill_effects: Res<ClientSkillEffects>,
@@ -340,16 +353,10 @@ pub fn apply_network_buffs(
     asset_server: Res<AssetServer>,
     mut commands: Commands,
 ) {
-    for add in adds.read() {
-        let Some(owner) = net.get(add.unique_id) else {
-            // join-order race: the buff may beat the entity registration —
-            // logged so playtests can tell whether a retry buffer is needed
-            debug!("skills: buff add for unknown uid {}", add.unique_id);
-            continue;
-        };
-        let Some(row) = skill_data.get(&(add.ref_skill_id as i32)) else {
-            debug!("skills: buff add for unknown skill {}", add.ref_skill_id);
-            continue;
+    let mut adopt = |owner: Entity, skill_id: u32, instance_id: Option<u32>| {
+        let Some(row) = skill_data.get(&(skill_id as i32)) else {
+            debug!("skills: buff add for unknown skill {skill_id}");
+            return;
         };
         // no duration on the wire: skilldata 'dura' when authored, else
         // permanent-until-0xB072. NOT the 10s BUFF_FALLBACK — that would
@@ -359,13 +366,10 @@ pub fn apply_network_buffs(
             .map(|ms| ms as f32 / 1000.0)
             .unwrap_or(PERMANENT_BUFF_SECS);
         let codename = row.basic_group().unwrap_or(row.code_name()).to_string();
-        info!(
-            "skills: server buff {codename} on uid {} ({duration:.0}s, instance {})",
-            add.unique_id, add.buff_instance_id
-        );
         let already_shown = buffs
             .get(owner)
             .is_ok_and(|active| active.0.iter().any(|buff| buff.codename == codename));
+        info!("skills: buff {codename} on {owner} ({duration:.0}s, instance {instance_id:?})");
         let loop_effects = if already_shown {
             Vec::new()
         } else {
@@ -391,9 +395,32 @@ pub fn apply_network_buffs(
                 timer: Timer::from_seconds(duration, TimerMode::Once),
                 loop_effects,
                 icon: row.icon_path(),
-                instance_id: Some(add.buff_instance_id),
+                instance_id,
             },
         );
+    };
+    for add in adds.read() {
+        let Some(owner) = net.get(add.unique_id) else {
+            // join-order race: the buff may beat the entity registration —
+            // logged so playtests can tell whether a retry buffer is needed
+            debug!("skills: buff add for unknown uid {}", add.unique_id);
+            continue;
+        };
+        adopt(owner, add.ref_skill_id, Some(add.buff_instance_id));
+    }
+    // Buffs an entity already carries when it comes into view arrive in its
+    // spawn record, not as 0xB0BD. They used to stay a bare id list for the
+    // target window: no aura, and never updated, so a buffed player walking
+    // into view looked unbuffed. They join the same live list now.
+    //
+    // The entry's second u32 is read as `duration` but its meaning is not
+    // verified, so it is neither trusted as remaining time nor as the
+    // instance id: the full authored 'dura' bounds the entry, and a later
+    // 0xB0BD for the same skill merges by codename (`push_buff_instance`).
+    for (owner, remote) in spawned.iter() {
+        for &skill_id in &remote.0 {
+            adopt(owner, skill_id, None);
+        }
     }
     // 0xB072 is a LIST (count-prefixed) — see BuffRemove. Captures only ever
     // showed one id, but the original loops, so drop every id it names.

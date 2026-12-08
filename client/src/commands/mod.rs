@@ -161,6 +161,29 @@ pub struct AnimationLibrary {
     pub entries: Vec<AnimationLibraryEntry>,
 }
 
+impl AnimationLibrary {
+    /// The entry of the clip this body is *showing*: the most recently started
+    /// one of those playing.
+    ///
+    /// Clip changes cross-fade (`player::BodyAnim`), so for 200 ms two clips
+    /// play at once — the outgoing one fading, the new one rising from frame 0.
+    /// Taking the first playing entry in library order would pick the fading
+    /// clip half the time and fire its sounds/effects instead of the new
+    /// clip's. The newest clip has the least elapsed time.
+    pub fn showing(&self, player: &AnimationPlayer) -> Option<&AnimationLibraryEntry> {
+        self.entries
+            .iter()
+            .filter_map(|entry| {
+                player
+                    .animation(entry.node)
+                    .filter(|_| player.is_playing_animation(entry.node))
+                    .map(|active| (entry, active.elapsed()))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(entry, _)| entry)
+    }
+}
+
 pub struct AnimationLibraryEntry {
     /// Animation group ("default", weapon class, "avatar_*", ...).
     pub group: String,

@@ -183,10 +183,7 @@ pub fn play_animation_sounds(
     let mut free_voices = MAX_ANIMATION_SOUNDS.saturating_sub(voices.iter().count());
 
     for (entity, player, library, sounds, mut cursor, emitter_transform) in &mut wrappers {
-        let playing = library
-            .entries
-            .iter()
-            .find(|entry| player.is_playing_animation(entry.node));
+        let playing = library.showing(player);
         let Some(entry) = playing else {
             cursor.node = None;
             continue;

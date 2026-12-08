@@ -629,7 +629,8 @@ fn residual_delay(timing: &SwingTiming, hit_index: usize, now: f64) -> f32 {
         .copied()
         .or_else(|| timing.hit_times.last().copied())
         .unwrap_or(0.0);
-    let hit_at = timing.started_at + timing.charge_secs as f64 + hit_t as f64;
+    let hit_at =
+        timing.started_at + timing.charge_secs as f64 + hit_t as f64 + timing.flight_secs as f64;
     (hit_at - now).max(0.0) as f32
 }
 
@@ -813,6 +814,7 @@ fn on_object_action_update(
                         popups.write(popup);
                     }
                 } else if !echo {
+                    let winds_up = matches!(kind, ActionKind::None);
                     // Real damage rides the swing itself: play_skill_swings
                     // releases each popup once it knows the clip's own hit
                     // keytimes, instead of at packet arrival.
@@ -824,15 +826,21 @@ fn on_object_action_update(
                         ready_anim_type: spec.ready_anim_type,
                         wait_anim_type: spec.wait_anim_type,
                         anim_type: spec.anim_type,
-                        // No wind-up: this packet IS the execution, the server
-                        // already spent preparing+casting before sending it.
-                        // (A chain's clip additionally bakes the wind-up in —
-                        // its length is the sum of its segments' full
-                        // preparing+casting+action.) The click prediction and
-                        // the offline sim keep their charge; only this path
-                        // would be replaying one the server already performed.
-                        charge_secs: 0.0,
-                        preparing_secs: 0.0,
+                        // A kind-None 0xB070 is the cast START: its damage
+                        // arrives later, in the 0xB071 that closes the cast
+                        // (community protocol notes: 0xB070 "casting and
+                        // initial hits", 0xB071 the cast end and later hits;
+                        // and `ActionKind::None` above). So the server has
+                        // not performed the wind-up yet and the presentation
+                        // must, or every monster's and other player's cast —
+                        // and our own unpredicted ones — skipped straight to
+                        // the shot. An Attack-kind packet carries its hits
+                        // inline and IS the execution; a chain's clip also
+                        // bakes the wind-up in (its length is the sum of its
+                        // segments' preparing+casting+action), so those keep
+                        // no charge.
+                        charge_secs: if winds_up { spec.charge_secs } else { 0.0 },
+                        preparing_secs: if winds_up { spec.preparing_secs } else { 0.0 },
                         flying_speed: spec.flying_speed,
                         damage: None,
                         // The victim the server named, so this cast's
@@ -1478,6 +1486,7 @@ mod tests {
             started_at: 10.0,
             charge_secs: 0.5,
             hit_times: vec![0.2, 0.6],
+            flight_secs: 0.0,
         };
         // hit #0 lands at 10.0 + 0.5 + 0.2 = 10.7; asked 0.1s into the swing
         assert_eq!(residual_delay(&timing, 0, 10.1), 0.6);
@@ -1494,6 +1503,7 @@ mod tests {
             started_at: 0.0,
             charge_secs: 0.0,
             hit_times: vec![0.1],
+            flight_secs: 0.0,
         };
         assert_eq!(residual_delay(&timing, 0, 5.0), 0.0);
     }
@@ -1507,6 +1517,7 @@ mod tests {
             started_at: 0.0,
             charge_secs: 0.0,
             hit_times: vec![0.3],
+            flight_secs: 0.0,
         };
         // index 5 has no matching keytime — falls back to the last one (0.3)
         assert_eq!(residual_delay(&timing, 5, 0.0), 0.3);
@@ -1522,6 +1533,7 @@ mod tests {
             started_at: 1.0,
             charge_secs: 0.2,
             hit_times: vec![0.1],
+            flight_secs: 0.0,
         };
         timings.record_predicted(42, timing);
         assert!(timings.get(99).is_none(), "not claimed yet");
