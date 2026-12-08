@@ -2,7 +2,7 @@
 //!
 //! Currently only bloom. The idea: the renderer already writes genuine HDR
 //! values — emissive BMT props at 2.0 (`assets/bmt/material.rs`) and the `+N`
-//! enhancement shine at 4.0-8.0 (`assets/bmt/sheen.rs`, `sro_sheen.wgsl`) — but
+//! enhancement shine at 4.0-8.0 (`assets/bmt/sheen.rs`, `sro_sheen.wesl`) — but
 //! the cameras historically had no `Hdr` marker, so all of it clipped flat at
 //! 1.0. Enabling bloom flips the main pass to a float target, which is what
 //! actually lets those emitters read as "glowing" instead of "white".
@@ -333,7 +333,10 @@ impl ShadowFiltering {
 /// `none` removes it from both places (and the `DebandDither` with it).
 /// It is **not** pixel-identical — it is a deliberate, stated deviation — but it
 /// is the *more* faithful one under ADR 0009: the original client is
-/// fixed-function D3D8 and applies no tonemap curve at all.
+/// fixed-function D3D8 and applies no tonemap curve at all. It maps to Bevy's
+/// `Tonemapping::None`, a full passthrough since 0.20 (no curve, grading or
+/// dither, and no pass). `Tonemapping::Linear` would look the same but counts as
+/// enabled, so it would bring back the very pass this option exists to remove.
 ///
 /// Keep `tony_mc_mapface` if bloom is on; that is the case the curve is for.
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -350,12 +353,25 @@ pub enum TonemappingConfig {
 }
 
 impl TonemappingConfig {
-    pub fn to_tonemapping(self) -> bevy::core_pipeline::tonemapping::Tonemapping {
-        use bevy::core_pipeline::tonemapping::Tonemapping;
+    pub fn to_tonemapping(self) -> bevy::render::view::Tonemapping {
+        use bevy::render::view::Tonemapping;
         match self {
             TonemappingConfig::None => Tonemapping::None,
             TonemappingConfig::TonyMcMapface => Tonemapping::TonyMcMapface,
             TonemappingConfig::ReinhardLuminance => Tonemapping::ReinhardLuminance,
+        }
+    }
+
+    /// The dither that goes with the curve. `Camera3d` requires
+    /// `DebandDither::Enabled`, but the dither runs inside the tonemapping
+    /// step, so under `none` it would do nothing (and Bevy warns about the pair).
+    pub fn to_deband_dither(self) -> bevy::render::view::DebandDither {
+        use bevy::render::view::DebandDither;
+        match self {
+            TonemappingConfig::None => DebandDither::Disabled,
+            TonemappingConfig::TonyMcMapface | TonemappingConfig::ReinhardLuminance => {
+                DebandDither::Enabled
+            }
         }
     }
 }
@@ -992,7 +1008,7 @@ impl Default for ShadowSettings {
     }
 }
 
-/// Terrain lighting options (`terrain_splat.wgsl`). The lighting *model*
+/// Terrain lighting options (`terrain_splat.wesl`). The lighting *model*
 /// (dynamic PBR vs. baked) follows [`RenderMode`] — see
 /// [`TerrainGraphicsSettings::to_render_params`] — not a field here; the
 /// third A/B option (`flat_baked`, no N·L but keeps the time-of-day tint) is
@@ -1107,7 +1123,7 @@ pub enum RimMode {
 }
 
 /// Metallic-sheen rendering options (weapons/metal armor,
-/// `assets/bmt/sheen.rs` + `sro_sheen.wgsl`). The defaults adopt the
+/// `assets/bmt/sheen.rs` + `sro_sheen.wesl`). The defaults adopt the
 /// mobile port's look (see `docs/rendering-mobile-shader-comparison.md`);
 /// each field's faithful-1.188 value is documented so one config line
 /// restores the original behavior.

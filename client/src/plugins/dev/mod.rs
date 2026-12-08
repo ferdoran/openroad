@@ -201,7 +201,9 @@ fn spawn_dev_windows_button(
         .spawn((
             DevWindowsButton,
             Name::from("Dev Windows Toggle"),
-            Interaction::default(),
+            // `Pressed` is inserted by the widget on pointer-down, which is when
+            // the toggle fires (see `on_dev_windows_button`).
+            bevy::ui_widgets::Button,
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(8.0),
@@ -234,20 +236,18 @@ fn spawn_dev_windows_button(
 
 /// Flip the visibility on click; dim the label while the windows are hidden.
 fn on_dev_windows_button(
-    interactions: Query<&Interaction, (Changed<Interaction>, With<DevWindowsButton>)>,
+    pressed: Query<(), (Added<bevy::ui::Pressed>, With<DevWindowsButton>)>,
     mut visible: ResMut<DevWindowsVisible>,
     mut labels: Query<&mut TextColor, With<DevWindowsButtonLabel>>,
 ) {
-    for interaction in interactions.iter() {
-        if *interaction == Interaction::Pressed {
-            visible.0 = !visible.0;
-            for mut color in labels.iter_mut() {
-                color.0 = if visible.0 {
-                    Color::WHITE
-                } else {
-                    Color::srgb(0.5, 0.5, 0.5)
-                };
-            }
+    for () in pressed.iter() {
+        visible.0 = !visible.0;
+        for mut color in labels.iter_mut() {
+            color.0 = if visible.0 {
+                Color::WHITE
+            } else {
+                Color::srgb(0.5, 0.5, 0.5)
+            };
         }
     }
 }
