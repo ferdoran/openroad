@@ -13,10 +13,11 @@
 //! `_player` = gray = other players' damage.
 
 use bevy::prelude::*;
-use bevy::ui::{UiTargetCamera, UiTransform, Val2};
+use bevy::ui::{UiTransform, Val2};
 
 use crate::plugins::camera::PlayerCamera;
 use crate::plugins::combat::{DamagePopup, HitcountSet};
+use crate::plugins::hud::world_anchor::{move_ui_node, spawn_world_anchor_root, WorldAnchorRoot};
 
 /// Concurrent popups; further hits while all slots are busy are dropped.
 const POOL_SIZE: usize = 32;
@@ -120,9 +121,12 @@ pub fn spawn_hitcount_pool(
     });
 
     for _ in 0..POOL_SIZE {
+        // moved by its root's UiTransform, never by its own Node (world_anchor)
+        let root = spawn_world_anchor_root(&mut commands, camera);
         commands
             .spawn((
                 HitcountSlot,
+                ChildOf(root),
                 Node {
                     position_type: PositionType::Absolute,
                     flex_direction: FlexDirection::Column,
@@ -135,7 +139,6 @@ pub fn spawn_hitcount_pool(
                 GlobalZIndex(20),
                 Visibility::Hidden,
                 Pickable::IGNORE,
-                UiTargetCamera(camera),
             ))
             .with_children(|slot| {
                 // child 0: the digit row (digits claimed left-to-right)
@@ -173,9 +176,10 @@ pub fn spawn_hitcount_pool(
     }
 }
 
-pub fn cleanup_hitcounts(mut commands: Commands, slots: Query<Entity, With<HitcountSlot>>) {
-    for entity in slots.iter() {
-        commands.entity(entity).despawn();
+pub fn cleanup_hitcounts(mut commands: Commands, slots: Query<&ChildOf, With<HitcountSlot>>) {
+    // each slot's anchor root, and the slot with it
+    for root in slots.iter() {
+        commands.entity(root.parent()).despawn();
     }
     commands.remove_resource::<HitcountAssets>();
 }
@@ -206,9 +210,10 @@ pub fn update_hitcounts(
     camera: Query<(&Camera, &GlobalTransform), With<PlayerCamera>>,
     anchors: Query<&GlobalTransform>,
     mut slots: Query<
-        (Entity, &mut Node, &mut Visibility, Option<&mut ActivePopup>),
+        (Entity, &ChildOf, &mut Visibility, Option<&mut ActivePopup>),
         With<HitcountSlot>,
     >,
+    mut roots: Query<&mut UiTransform, With<WorldAnchorRoot>>,
     children: Query<&Children>,
     mut glyphs: GlyphQuery,
     mut pending: Local<Vec<PendingPopup>>,
@@ -298,7 +303,7 @@ pub fn update_hitcounts(
 
     // --- age, follow, project, fade ---
     let cam = camera.iter().find(|(c, _)| c.is_active);
-    for (entity, mut node, mut visibility, active) in slots.iter_mut() {
+    for (entity, root, mut visibility, active) in slots.iter_mut() {
         let Some(mut active) = active else {
             continue;
         };
@@ -326,8 +331,9 @@ pub fn update_hitcounts(
         let t = active.age / LIFETIME;
         // ease-out rise: fast at spawn, settling near the top
         let rise = RISE_PX * t * (2.0 - t);
-        node.left = Val::Px(px.x);
-        node.top = Val::Px(px.y - rise);
+        if let Ok(mut transform) = roots.get_mut(root.parent()) {
+            move_ui_node(&mut transform, Vec2::new(px.x, px.y - rise));
+        }
         let alpha = ((1.0 - t) / (1.0 - FADE_START)).min(1.0);
         for child in children.iter_descendants(entity) {
             if let Ok((mut image, _)) = glyphs.get_mut(child) {

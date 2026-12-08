@@ -29,6 +29,7 @@ use crate::plugins::assets::sro::MediaArchive;
 use crate::plugins::dungeon::ActiveDungeon;
 use crate::plugins::hud::game_window::scaled;
 use crate::plugins::hud::scale::hud_scale;
+use crate::plugins::hud::world_anchor::move_ui_node;
 use crate::plugins::hud::world_map::model::{MapMarkers, MarkerKind};
 use crate::plugins::map::terrain::REGION_SIZE;
 use crate::plugins::net::entities::{DisplayName, RemoteEntity, UniqueMonster};
@@ -654,7 +655,13 @@ pub fn update_minimap_tiles(
     asset_server: Res<AssetServer>,
     dungeon: Option<Res<MinimapDungeonContext>>,
     player: Query<&Transform, With<Player>>,
-    mut tiles: Query<(&MinimapTile, &mut Node, &mut ImageNode, &mut Visibility)>,
+    mut tiles: Query<(
+        &MinimapTile,
+        &mut Node,
+        &mut UiTransform,
+        &mut ImageNode,
+        &mut Visibility,
+    )>,
 ) {
     let Ok(player_tf) = player.single() else {
         return;
@@ -684,7 +691,7 @@ pub fn update_minimap_tiles(
     // A dungeon floor with no shipped tile set shows the black backdrop.
     let no_dungeon_tiles = dungeon.as_ref().is_some_and(|ctx| ctx.group.is_none());
 
-    for (tile, mut node, mut image, mut visibility) in tiles.iter_mut() {
+    for (tile, mut node, mut ui_transform, mut image, mut visibility) in tiles.iter_mut() {
         let tx = xsec + tile.dx as i32;
         let tz = ysec + tile.dz as i32;
         let in_range = (0..=255).contains(&tx) && (0..=255).contains(&tz) && !no_dungeon_tiles;
@@ -700,15 +707,16 @@ pub fn update_minimap_tiles(
         }
 
         // tile top edge = its region's north edge
-        let left = Val::Px((h + (tx as f32 * REGION_SIZE - gx) * k) * s);
-        let top = Val::Px((h - ((tz + 1) as f32 * REGION_SIZE - gz) * k) * s);
+        // Positioned by UiTransform, not Node left/top: the tiles scroll with
+        // every step, and a written Node re-runs the UI layout (`move_ui_node`).
+        move_ui_node(
+            &mut ui_transform,
+            Vec2::new(
+                (h + (tx as f32 * REGION_SIZE - gx) * k) * s,
+                (h - ((tz + 1) as f32 * REGION_SIZE - gz) * k) * s,
+            ),
+        );
         let size = Val::Px(p * s);
-        if node.left != left {
-            node.left = left;
-        }
-        if node.top != top {
-            node.top = top;
-        }
         if node.width != size {
             node.width = size;
             node.height = size;
@@ -839,7 +847,10 @@ pub fn update_minimap_dots(
     assets: Option<Res<MinimapAssets>>,
     player: Query<&Transform, With<Player>>,
     entities: Query<(&Transform, &RemoteEntity, Has<UniqueMonster>)>,
-    mut dots: Query<(&mut Node, &mut ImageNode, &mut Visibility), With<MinimapDot>>,
+    mut dots: Query<
+        (&mut Node, &mut UiTransform, &mut ImageNode, &mut Visibility),
+        With<MinimapDot>,
+    >,
 ) {
     let Some(assets) = assets else {
         return;
@@ -879,18 +890,14 @@ pub fn update_minimap_dots(
     }
 
     let mut pending = visible.into_iter();
-    for (mut node, mut image_node, mut visibility) in dots.iter_mut() {
+    for (mut node, mut ui_transform, mut image_node, mut visibility) in dots.iter_mut() {
         match pending.next() {
             Some((cx, cy, size, image)) => {
-                let left = Val::Px((cx - size / 2.0) * s);
-                let top = Val::Px((cy - size / 2.0) * s);
+                move_ui_node(
+                    &mut ui_transform,
+                    Vec2::new((cx - size / 2.0) * s, (cy - size / 2.0) * s),
+                );
                 let px_size = Val::Px(size * s);
-                if node.left != left {
-                    node.left = left;
-                }
-                if node.top != top {
-                    node.top = top;
-                }
                 if node.width != px_size {
                     node.width = px_size;
                     node.height = px_size;
@@ -1035,15 +1042,14 @@ pub fn update_minimap_party_signs(
             }
             continue;
         };
-        let left = Val::Px((h + placement.dx - placement.size / 2.0) * s);
-        let top = Val::Px((h + placement.dy - placement.size / 2.0) * s);
+        move_ui_node(
+            &mut ui_transform,
+            Vec2::new(
+                (h + placement.dx - placement.size / 2.0) * s,
+                (h + placement.dy - placement.size / 2.0) * s,
+            ),
+        );
         let px_size = Val::Px(placement.size * s);
-        if node.left != left {
-            node.left = left;
-        }
-        if node.top != top {
-            node.top = top;
-        }
         if node.width != px_size {
             node.width = px_size;
             node.height = px_size;
