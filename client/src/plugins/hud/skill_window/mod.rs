@@ -37,7 +37,14 @@ impl Plugin for SkillWindowPlugin {
                     ui::cancel_skill_drag,
                     ui::update_skill_tooltip,
                     ui::update_skill_scroll_thumb,
-                    ui::refresh_skill_window.run_if(model::skill_window_needs_refresh),
+                    // before the refresh, so the frame the bar appears in
+                    // already paints its numbers
+                    (
+                        ui::spawn_skill_bottom_bar
+                            .run_if(any_with_component::<ui::SkillBottomBarPending>),
+                        ui::refresh_skill_window.run_if(model::skill_window_needs_refresh),
+                    )
+                        .chain(),
                     withdrawal::apply_skill_withdrawal,
                     withdrawal::close_withdrawal_with_skill_window,
                 )

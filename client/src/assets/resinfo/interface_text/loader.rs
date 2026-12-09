@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader};
+use std::io::BufReader;
 use std::ops::Deref;
 
 use bevy::asset::{io::Reader, AssetLoader, LoadContext};
@@ -59,23 +59,15 @@ impl AssetLoader for InterfaceTextLoader {
                 }
             }
         }
-        let buf_reader = BufReader::new(bytes);
-        let mut lines = buf_reader.lines();
-        if let Some(header) = lines.next() {
-            match header {
-                Ok(header) => {
-                    if header != "Interface Text" {
-                        return Err(InterfaceTextLoaderError::InvalidData);
-                    }
-                }
-                Err(e) => return Err(InterfaceTextLoaderError::IO(e)),
-            }
-        } else {
-            return Err(InterfaceTextLoaderError::EmptyFile);
+        let text = decode_text(bytes);
+        let mut lines = text.lines();
+        match lines.next() {
+            Some(header) if header.trim() == "Interface Text" => {}
+            Some(_) => return Err(InterfaceTextLoaderError::InvalidData),
+            None => return Err(InterfaceTextLoaderError::EmptyFile),
         }
 
         let lines = lines
-            .map_while(Result::ok)
             .map(|line| String::from(line.trim()))
             .collect::<Vec<String>>();
 
@@ -87,6 +79,27 @@ impl AssetLoader for InterfaceTextLoader {
     fn extensions(&self) -> &[&str] {
         &["txt", "yaml"]
     }
+}
+
+/// The file's bytes as text, whatever the encoding.
+///
+/// The resinfo layouts are single-byte text, but not guaranteed UTF-8: a
+/// stray CP949 (Korean) byte in a value or comment made the old line reader
+/// stop at that line and silently drop the rest of the file. The keys and
+/// values a layout needs are ASCII, so a lossy decode keeps everything that
+/// matters. A UTF-16LE file (BOM `FF FE`, the encoding of the textdata
+/// tables in the same archive) and a UTF-8 BOM are accepted too, so a
+/// re-saved file still loads.
+pub fn decode_text(bytes: &[u8]) -> String {
+    if let Some(body) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = body
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    String::from_utf8_lossy(body).into_owned()
 }
 
 /// Parse a resinfo body **by key name**, never by line offset.
@@ -203,6 +216,23 @@ mod test {
 
     fn lines(body: &str) -> Vec<String> {
         body.lines().map(|l| l.trim().to_string()).collect()
+    }
+
+    /// A non-UTF-8 byte mid-file no longer ends the file there, and the two
+    /// BOM'd encodings decode to the same text.
+    #[test]
+    fn decode_text_survives_cp949_bytes_and_boms() {
+        let mut ansi = b"Interface Text\n// \xB0\xA1 comment\nSection = Create".to_vec();
+        assert!(decode_text(&ansi).ends_with("Section = Create"));
+        ansi.splice(0..0, [0xEF, 0xBB, 0xBF]);
+        assert!(decode_text(&ansi).starts_with("Interface Text\n"));
+        let mut utf16 = vec![0xFF, 0xFE];
+        utf16.extend(
+            "Interface Text\r\n"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes),
+        );
+        assert_eq!(decode_text(&utf16), "Interface Text\r\n");
     }
 
     /// The whole point of #477: a block whose key-set contains `CommandID`
