@@ -339,17 +339,14 @@ pub fn spawn_player_camera(
     // spawn camera
     // TODO: ThirdPersonCamera removed - no Bevy 0.16 compatible version; re-add when available
     // DepthPrepass feeds the high-quality water's screen-space reflection raymarch (see
-    // water_hq.wesl). MSAA stays at the Bevy default (Sample4): forcing it off breaks
-    // this project's main view render entirely (terrain/objects vanish, only the skybox
-    // draws — verified by bisecting DepthPrepass vs Msaa::Off independently), and a
-    // Sample2 experiment (2026-07-15, to remove the redundancy with the Fxaa post pass)
-    // coincided with broken rendering + egui artifacts — reverted pending isolation.
-    // The raymarcher's depth read compiles fine against a multisampled prepass texture
-    // in this material-shader context (see the comment on `DEPTH_PREPASS` in
+    // water_hq.wesl). The sample count is `graphics.msaa`, applied to every window
+    // camera at once by `apply_window_camera_msaa`: the old "MSAA off makes terrain and
+    // objects vanish" breakage was one camera disagreeing with the others (see
+    // `MsaaSamples`), not MSAA itself. The raymarcher's depth read compiles against a
+    // multisampled prepass texture too (see the comment on `DEPTH_PREPASS` in
     // water_hq.wesl).
-    // Bloom (and the `Hdr` marker it requires) is layered on top of that Sample4 +
-    // DepthPrepass combination; it changes the main texture's *format*, not its
-    // sample count, so the caveat above is unaffected. See `attach_bloom`.
+    // Bloom (and the `Hdr` marker it requires) changes the main texture's *format*, not
+    // its sample count, so it has the same agree-on-every-camera rule. See `attach_bloom`.
     let player_camera = commands
         .spawn((
             RenderLayers::layer(CameraLayers::Main.into()),

@@ -427,7 +427,8 @@ mod tests {
         let high = layer(QualityPreset::High);
         let defaults = GraphicsSettings::default();
         assert_eq!(high.view, defaults.view);
-        assert_eq!(high.msaa.0, 4);
+        assert_eq!(high.msaa.0, defaults.msaa.0);
+        assert_eq!(high.msaa.0, 1);
         assert_eq!(high.render_scale.factor(), 1.0);
         assert_eq!(high.objects.nature_view_distance, 0.0);
         assert!(!high.depth_prepass);

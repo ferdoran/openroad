@@ -747,7 +747,7 @@ desktop CPU, 850 frames) was ranked for what such a machine would pay for:
 
 | span | per frame | verdict |
 |---|---|---|
-| `bevy_animation::animate_targets` (its `par_for_each` over every bone) | ~2.4 ms of worker time | the largest CPU item; see "Animation update-rate LOD" below |
+| `bevy_animation::animate_targets` (its `par_for_each` over every bone) | ~2.4 ms of worker time | the largest CPU item; now throttled for far rigs, see "three CPU levers, measured headless" below |
 | `bevy_ui::layout::ui_layout_system` | 1.33 ms | the HUD's real cost, see below |
 | `bevy_light::check_dir_light_mesh_visibility` | 0.35 ms | a gate that never closed: fixed |
 | mesh picking (`update_hits`, `ray culling` and its parallel AABB pass) | ~0.25-0.3 ms | every mesh's AABB tested per frame: fixed |
@@ -824,29 +824,48 @@ A/B the two engine knobs one launch each, reading `frame_time.avg`,
 
 Both stay Bevy's defaults until such a measurement says otherwise.
 
+## Worked example: three CPU levers, measured headless
+
+These were measured with throwaway benchmarks in the client's test harness
+(`cargo test` profile, no GPU, the cloud container's CPU, 2026-12-08), so
+they show each lever's own CPU cost rather than a frame in the game. Confirm
+them in a live scene before trusting the size.
+
+**Animation update-rate LOD** (`graphics.animation_lod`,
+`plugins/animation_lod.rs`). It was parked because stashing the graph handle
+also stops the clock and the gameplay systems read the player every frame.
+The handle is now taken only inside Bevy's own animation chain, after
+`advance_animations` ticked the clock and before `animate_targets`, and put
+back right after it, so the clock and every `Update` system are unaffected.
+Each skipped rig still moves an archetype twice a frame; that is counted in
+these numbers. 100 rigs of 50 bones:
+
+| rigs at | LOD off | LOD on | rate |
+|---|---|---|---|
+| 300 | 2.45-2.49 ms | 2.25-2.59 ms | every frame (noise) |
+| 900 | 2.33-2.67 ms | 1.53-1.72 ms | every 2nd frame |
+| 2000 | 2.03-2.46 ms | 1.17-1.22 ms | every 4th frame |
+
+**World-anchored overlays moved by `UiTransform`**
+(`hud::world_anchor::WorldAnchorRoot`). 60 text labels moving every frame
+over an 800-node HUD: 1.52-1.61 ms/frame through `Node::left/top`,
+1.27-1.32 ms through the root's `UiTransform`, 1.14-1.30 ms with nothing
+moving. The `Node` write is what re-runs the layout.
+
+**GPU-only culling of the static world** (`graphics.gpu_only_culling`,
+`plugins/gpu_culling.rs`). 20,000 static meshes with a `VisibilityRange`:
+1.41-1.71 ms/frame CPU-culled, 0.55-0.59 ms with `NoCpuCulling`. That is the
+main world only. With `NoCpuCulling` every loaded static mesh stays in the
+render world's bins instead of the ~10 % in view, so batch preparation on the
+render thread grows, and this harness has no render world to see it. Hence
+off by default: A/B it with `scripts/perf-capture.ps1` on a Vulkan GPU, in a
+town and in the open, before turning it on.
+
 ## Levers studied but not built yet
 
 These options came up in the old-hardware work, were looked at closely, and
 were left for later. Each section says why, and what would make it worth
 doing.
-
-### Animation update-rate LOD
-
-**Idea.** Pose distant characters every second or fourth frame. This is the
-largest CPU item in the trace above.
-
-**Why not now.** Bevy 0.19 has no per-player throttle. `advance_animations`
-ticks only players that have a graph handle, and `animate_targets` evaluates
-every node of every target's graph whether or not the player is paused. The
-one stop switch the client uses, stashing `AnimationGraphHandle`
-(`animation_culling.rs`), also stops the clock. A throttle built on it would
-have to advance skipped time by hand, and it would toggle an archetype move
-on every throttled root every frame. The animation-driven sounds and effects
-also read the player state frame by frame.
-
-**What would make it worth it.** A trace on a dual-core in a crowded town
-where `animate_targets` dominates, and an upstream hook: an `AnimationPlayer`
-that can skip evaluation without losing time.
 
 ### Render-world-only object meshes
 

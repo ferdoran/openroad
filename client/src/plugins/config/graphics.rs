@@ -68,6 +68,9 @@ pub struct GraphicsSettings {
     pub streaming: StreamingSettings,
     #[serde(default)]
     pub objects: ObjectLodSettings,
+    /// Far rigs re-pose every 2nd or 4th frame — see [`AnimationLodSettings`].
+    #[serde(default)]
+    pub animation_lod: AnimationLodSettings,
     #[serde(default)]
     pub msaa: MsaaSamples,
     /// FXAA post pass on the window cameras — see [`FxaaSetting`].
@@ -135,6 +138,14 @@ pub struct GraphicsSettings {
     /// that. Restart-only.
     #[serde(default)]
     pub occlusion_culling: bool,
+    /// Leave the static world's frustum and distance culling (terrain groups,
+    /// foliage, map-object parts) to the GPU alone (`plugins/gpu_culling.rs`):
+    /// Bevy's GPU preprocessing culls them anyway, so the per-frame CPU pass
+    /// over them is skipped. Only where the GPU culls (Vulkan, Metal; not
+    /// DX12 or GL), ignored otherwise. Off (the default) until it measures as a
+    /// win, like `occlusion_culling`. Applies to regions loaded afterwards.
+    #[serde(default)]
+    pub gpu_only_culling: bool,
 }
 
 /// Which water shader the streamed water planes use.
@@ -401,8 +412,10 @@ pub struct MsaaSamples(pub u32);
 
 impl Default for MsaaSamples {
     fn default() -> Self {
-        // Bevy's own default, and what this shipped with.
-        Self(4)
+        // Single-sampled, with the FXAA pass for edges: what the original
+        // presents, and the `high` preset's value (see the type's docs). Bevy's
+        // own default, 4, is what the `ultra` preset asks for.
+        Self(1)
     }
 }
 
@@ -589,6 +602,35 @@ impl Default for ObjectLodSettings {
             nature_view_distance: 0.0,
             nature_density: 1.0,
             animate: true,
+        }
+    }
+}
+
+/// Distance animation LOD (`plugins/animation_lod.rs`): how often a rig's
+/// bones are re-posed, by its distance from the camera. Its clock runs every
+/// frame regardless, so this trades pose smoothness at a distance for the
+/// bone sampling a crowd costs, never timing.
+///
+/// **openroad choice**, not a value from the data: the full-rate range is the
+/// distance labels, hit numbers and chat bubbles are drawn to
+/// (`hud::world_anchor::OVERLAY_MAX_DISTANCE`), the range a player watches a
+/// character closely; the half-rate range is twice that. Live.
+#[derive(Deserialize, Debug, Clone)]
+#[serde(default)]
+pub struct AnimationLodSettings {
+    /// Rigs up to this far are posed every frame. 0 poses every rig every
+    /// frame (the LOD off).
+    pub full_rate_distance: f32,
+    /// Rigs up to this far are posed every 2nd frame, rigs beyond it every
+    /// 4th.
+    pub half_rate_distance: f32,
+}
+
+impl Default for AnimationLodSettings {
+    fn default() -> Self {
+        Self {
+            full_rate_distance: 600.0,
+            half_rate_distance: 1200.0,
         }
     }
 }

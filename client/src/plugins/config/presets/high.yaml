@@ -10,7 +10,10 @@ graphics:
     terrain_lod: "off"
     # other players, NPCs and monsters drawn this far (0 = all the server sends)
     character_distance: 0.0
-  msaa: 4
+  # single-sampled, edges from the FXAA pass: the original presents
+  # single-sampled too, and 4x MSAA paid twice for edge quality on top of FXAA
+  # (docs/perf-remote.md, "MSAA is the prepare_windows lever"). ultra keeps 4x.
+  msaa: 1
   fxaa: true
   texture_detail: full
   anisotropy: 4

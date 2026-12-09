@@ -15,13 +15,15 @@
 
 use bevy::prelude::*;
 use bevy::text::{LineHeight, TextLayoutInfo};
-use bevy::ui::{UiTargetCamera, UiTransform, Val2};
+use bevy::ui::{UiTransform, Val2};
 
 use packets::agent::chat::ChatUpdate;
 
 use crate::assets::FontAssets;
 use crate::plugins::camera::PlayerCamera;
-use crate::plugins::hud::world_anchor::project_world_anchor;
+use crate::plugins::hud::world_anchor::{
+    move_ui_node, project_world_anchor, spawn_world_anchor_root, WorldAnchorRoot,
+};
 use crate::plugins::net::entities::NetworkEntities;
 
 /// Concurrent bubbles; further speakers while all slots are busy are dropped.
@@ -137,9 +139,12 @@ pub fn spawn_chat_bubble_pool(
     });
 
     for _ in 0..POOL_SIZE {
+        // moved by its root's UiTransform, never by its own Node (world_anchor)
+        let root = spawn_world_anchor_root(&mut commands, camera);
         commands
             .spawn((
                 ChatBubbleSlot,
+                ChildOf(root),
                 Node {
                     position_type: PositionType::Absolute,
                     // a message too long for the two-line art is clipped —
@@ -153,7 +158,6 @@ pub fn spawn_chat_bubble_pool(
                 GlobalZIndex(15),
                 Visibility::Hidden,
                 Pickable::IGNORE,
-                UiTargetCamera(camera),
             ))
             .with_children(|slot| {
                 // The body is drawn before the text so the text sits on top.
@@ -238,9 +242,10 @@ pub fn spawn_chat_bubble_pool(
     }
 }
 
-pub fn cleanup_chat_bubbles(mut commands: Commands, slots: Query<Entity, With<ChatBubbleSlot>>) {
-    for entity in slots.iter() {
-        commands.entity(entity).despawn();
+pub fn cleanup_chat_bubbles(mut commands: Commands, slots: Query<&ChildOf, With<ChatBubbleSlot>>) {
+    // each slot's anchor root, and the slot with it
+    for root in slots.iter() {
+        commands.entity(root.parent()).despawn();
     }
     commands.remove_resource::<ChatBubbleAssets>();
 }
@@ -274,9 +279,11 @@ pub fn update_chat_bubbles(
             &mut Node,
             &mut Visibility,
             Option<&mut ActiveBubble>,
+            &ChildOf,
         ),
         With<ChatBubbleSlot>,
     >,
+    mut roots: Query<&mut UiTransform, With<WorldAnchorRoot>>,
     children: Query<&Children>,
     mut labels: LabelQuery,
     mut slices: SliceQuery,
@@ -308,12 +315,12 @@ pub fn update_chat_bubbles(
         // stacking a second slot on the same head.
         let slot = slots
             .iter()
-            .find(|(_, _, _, active)| active.as_ref().is_some_and(|a| a.anchor == anchor))
+            .find(|(_, _, _, active, _)| active.as_ref().is_some_and(|a| a.anchor == anchor))
             .map(|(entity, ..)| entity)
             .or_else(|| {
                 slots
                     .iter()
-                    .find(|(_, _, _, active)| active.is_none())
+                    .find(|(_, _, _, active, _)| active.is_none())
                     .map(|(entity, ..)| entity)
             });
         let Some(slot) = slot else {
@@ -331,7 +338,7 @@ pub fn update_chat_bubbles(
 
     // --- age, resize, follow, project ---
     let cam = camera.iter().find(|(c, _)| c.is_active);
-    for (entity, mut node, mut visibility, active) in slots.iter_mut() {
+    for (entity, mut node, mut visibility, active, root) in slots.iter_mut() {
         let Some(mut active) = active else {
             continue;
         };
@@ -392,20 +399,16 @@ pub fn update_chat_bubbles(
             }
             continue;
         };
-        // Compare before writing (like the nameplates): an unconditional write
-        // change-flags the Node every frame and re-runs UI layout even while
-        // speaker and camera stand still.
-        let (left, top, width, height) = (
-            Val::Px(px.x),
-            Val::Px(px.y),
-            Val::Px(width),
-            Val::Px(height),
-        );
-        if (node.left, node.top, node.width, node.height) != (left, top, width, height) {
-            node.left = left;
-            node.top = top;
+        // Compare before writing: a written Node re-runs UI layout, so it
+        // changes only with the message's size. Following the speaker and the
+        // camera moves the root's UiTransform, which never does (world_anchor).
+        let (width, height) = (Val::Px(width), Val::Px(height));
+        if (node.width, node.height) != (width, height) {
             node.width = width;
             node.height = height;
+        }
+        if let Ok(mut transform) = roots.get_mut(root.parent()) {
+            move_ui_node(&mut transform, px);
         }
         if *visibility != Visibility::Inherited {
             *visibility = Visibility::Inherited;

@@ -16,7 +16,7 @@ use bevy::log::warn_once;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::picking::mesh_picking::ray_cast::{MeshRayCast, MeshRayCastSettings};
 use bevy::prelude::*;
-use bevy::ui::{UiTargetCamera, UiTransform, Val2};
+use bevy::ui::{UiTransform, Val2};
 
 use crate::assets::FontAssets;
 use crate::net::reader::GuildTag;
@@ -25,6 +25,7 @@ use crate::plugins::config::nameplates::NameplateColors;
 use crate::plugins::cos::CosOwner;
 use crate::plugins::cursor::interactions::entity_select::{HoveredEntity, SelectedEntity};
 use crate::plugins::hud::chat::model::ChatState;
+use crate::plugins::hud::world_anchor::{move_ui_node, spawn_world_anchor_root, WorldAnchorRoot};
 use crate::plugins::net::entities::{
     DisplayName, DropRarity, RemoteEntity, SealDrop, UniqueMonster,
 };
@@ -228,9 +229,12 @@ pub fn spawn_nameplate_pool(
     };
 
     for _ in 0..POOL_SIZE {
+        // moved by its root's UiTransform, never by its own Node (world_anchor)
+        let root = spawn_world_anchor_root(&mut commands, camera);
         commands
             .spawn((
                 Nameplate,
+                ChildOf(root),
                 Text::default(),
                 TextFont {
                     font: fonts.nine.clone().into(),
@@ -255,7 +259,6 @@ pub fn spawn_nameplate_pool(
                 GlobalZIndex(10),
                 Visibility::Hidden,
                 Pickable::IGNORE,
-                UiTargetCamera(camera),
             ))
             // the sub-lines: an empty second span, filled per frame with the
             // guild tag and/or the stall title and blanked for everyone else
@@ -272,9 +275,10 @@ pub fn spawn_nameplate_pool(
     }
 }
 
-pub fn cleanup_nameplates(mut commands: Commands, plates: Query<Entity, With<Nameplate>>) {
-    for entity in plates.iter() {
-        commands.entity(entity).despawn();
+pub fn cleanup_nameplates(mut commands: Commands, plates: Query<&ChildOf, With<Nameplate>>) {
+    // each plate's anchor root, and the plate with it
+    for root in plates.iter() {
+        commands.entity(root.parent()).despawn();
     }
 }
 
@@ -310,7 +314,7 @@ pub fn update_nameplates(
     mut plates: Query<
         (
             Entity,
-            &mut Node,
+            &ChildOf,
             &mut Text,
             &mut TextFont,
             &mut TextColor,
@@ -323,6 +327,7 @@ pub fn update_nameplates(
         // (B0001). Excluding the child archetype makes the disjointness explicit.
         (With<Nameplate>, Without<NameplateSubLines>),
     >,
+    mut roots: Query<&mut UiTransform, With<WorldAnchorRoot>>,
     mut commands: Commands,
 ) {
     // The World dev sandbox spawns both PlayerCamera and DebugCamera; only one
@@ -465,7 +470,7 @@ pub fn update_nameplates(
     }
 
     let mut pending = visible.into_iter();
-    for (slot, mut node, mut text, mut font, mut color, mut visibility, has_underline) in
+    for (slot, root, mut text, mut font, mut color, mut visibility, has_underline) in
         plates.iter_mut()
     {
         // the plate's guild-line span child
@@ -475,13 +480,8 @@ pub fn update_nameplates(
             .and_then(|kids| kids.iter().find(|kid| sub_line_spans.contains(*kid)));
         match pending.next() {
             Some((px, label, c, underline, sub_lines)) => {
-                let left = Val::Px(px.x);
-                let top = Val::Px(px.y);
-                if node.left != left {
-                    node.left = left;
-                }
-                if node.top != top {
-                    node.top = top;
+                if let Ok(mut transform) = roots.get_mut(root.parent()) {
+                    move_ui_node(&mut transform, px);
                 }
                 if text.0 != label {
                     text.0 = label;
