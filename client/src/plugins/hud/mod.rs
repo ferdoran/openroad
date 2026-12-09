@@ -48,6 +48,7 @@ pub mod gauge;
 pub mod guild_storage;
 pub mod hitcount;
 pub mod inventory;
+pub mod layout;
 pub mod magic_state_board;
 pub mod main_popup;
 pub mod minimap;
@@ -185,6 +186,9 @@ impl Plugin for HudPlugin {
                 // Not a window: parks closed windows' content out of the UI
                 // tree so Bevy's per-frame UI passes skip it.
                 ui_parking::UiParkingPlugin,
+                // Not a window: loads resinfo Interface Text layouts and
+                // resolves the art of controls spawned from them.
+                layout::HudLayoutPlugin,
             ),
         ));
     }

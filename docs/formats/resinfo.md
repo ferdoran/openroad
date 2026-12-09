@@ -61,9 +61,22 @@ user-supplied PK2 data, and the corpus is known to contain malformed blocks.
 
 ## Status in openroad
 
-`InterfaceTextLoader` is **not registered** (`client/src/assets/mod.rs:135-136`).
-That is deliberate: it declares `extensions() = ["txt", "yaml"]`, and
-`TextDataLoader` (`client/src/assets/textdata/mod.rs:376-377`) already claims
-`"txt"` for the `server_dep/silkroad/textdata` tables. Registering both makes
-the extension mapping ambiguous, so enabling this loader needs a discriminator
-(a path prefix or an explicit loader handle) first — see #477.
+`InterfaceTextLoader` is registered (`client/src/assets/mod.rs`), before
+`TextDataLoader`, which also claims `txt`: a load typed as
+`Handle<InterfaceText>` resolves by asset type, so the two never compete. The
+loader decodes the bytes lossily (a stray CP949 byte no longer truncates the
+file) and also accepts a UTF-8 or UTF-16LE BOM.
+
+`client/src/plugins/hud/layout.rs` spawns HUD controls straight from a loaded
+file: one absolutely placed UI node per control, painted from its own `Rect`,
+`DDJ` (a single image, a `CIFNormalTile` tile, or an 8-piece frame when the
+path ends in `_`), `UV_LT`/`UV_RB` atlas cut, `Color`, `Text` key,
+`FontColor` and `HAlign`/`VAlign`. The first control listed draws on top. A
+window requests its file through `HudLayouts`, picks the controls it wants
+(`section_with`, `control`, `control_by_id`), and binds behaviour through the
+returned entities, by name or by `ID`, the way the original's window code finds
+its children.
+
+First consumer: the skill window's bottom SP bar (`ifskill.txt`,
+`GDR_SKILL_BOTTOM_BOX` plus ids 21-24). The rest of the HUD still uses
+transcribed constants; windows move over one at a time.

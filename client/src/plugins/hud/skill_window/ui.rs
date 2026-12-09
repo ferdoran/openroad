@@ -30,10 +30,12 @@ use bevy::prelude::*;
 use bevy::ui::{ComputedNode, Overflow, ScrollPosition, UiTargetCamera};
 use bevy::ui_widgets::{Activate, Button};
 
+use crate::assets::resinfo::interface_text::{InterfaceText, Value};
 use crate::assets::textdata::skilldata::SkillData;
 use crate::assets::FontAssets;
 use crate::plugins::hud::game_window::spawn_game_window;
 use crate::plugins::hud::inventory::ui::{drag_ghost_bundle, DragGhost};
+use crate::plugins::hud::layout::{control_by_id, section_with, spawn_controls, HudLayouts};
 use crate::plugins::hud::magic_state_board::BuffIcon;
 use crate::plugins::hud::scale::hud_scale;
 use crate::plugins::hud::skill_window::model::{
@@ -113,18 +115,23 @@ const SOCKET_PITCH: f32 = 36.0;
 /// `ifskill_slot.txt` id2 `0,32,32,20` — the add button sits flush under the
 /// 32px icon.
 const BUTTON_Y: f32 = 32.0;
-/// The skl_wnd_box SP bar under the board (`GDR_SKILL_BOTTOM_BOX` at y 299,
-/// art-sized 364×36 — the art overhangs the 333 page by 2px, as in vanilla).
+/// Where the board ends and the skl_wnd_box SP bar begins
+/// (`GDR_SKILL_BOTTOM_BOX` at y 299). The bar itself — box art and its four
+/// labels — is spawned from `ifskill.txt` by [`spawn_skill_bottom_bar`]; only
+/// the board's height still needs this edge.
 const BOTTOM_Y: f32 = 299.0;
-const BOTTOM_H: f32 = 36.0;
-/// The bottom bar's four labels sit at y 311 on the page, i.e. 12 inside the
-/// box, and carry their own FontColor in the data: `255,255,217,83` for the
-/// skill-point pair, `255,151,224,255` for the mastery pair.
-const SP_LABEL_Y: f32 = 12.0;
-/// Their x positions, `ifskill.txt` MainSkillWnd ids 21-24.
-const BOTTOM_LABEL_X: [f32; 4] = [14.0, 86.0, 183.0, 293.0];
-const SP_COLOR: Color = Color::srgb_u8(255, 217, 83);
-const MASTERY_COLOR: Color = Color::srgb_u8(151, 224, 255);
+/// The resinfo file the bottom bar is read from, and its controls: the box
+/// by name, then `MainSkillWnd` ids 21-24, the skill-point caption/number
+/// and the mastery-total caption/number pairs (x 14/86/183/293, y 311).
+const LAYOUT_FILE: &str = "ifskill.txt";
+const BOTTOM_BOX: &str = "GDR_SKILL_BOTTOM_BOX";
+const BOTTOM_IDS: [i32; 4] = [21, 22, 23, 24];
+/// The two captions' textuisystem keys, used only when the data leaves a
+/// caption's `Text` empty (its code would set it in that case).
+const BOTTOM_CAPTIONS: [(i32, &str, &str); 2] = [
+    (21, "UIIT_STT_SKILLPOINT", "Skill point"),
+    (23, "PARAM_MASTERY_LEVEL_TOTAL", "Mastery level total"),
+];
 const ICON_SIZE: f32 = 32.0;
 /// The 20x20 branch glyph inside its socket frame (ifskill_group.txt).
 const BRANCH_ICON_SIZE: f32 = 20.0;
@@ -154,6 +161,11 @@ pub struct SkillSpText;
 /// Total-mastery-level number in the bottom box.
 #[derive(Component)]
 pub struct SkillMasteryTotalText;
+
+/// The window's content node while its data-driven bottom bar waits for
+/// `ifskill.txt` to load.
+#[derive(Component)]
+pub struct SkillBottomBarPending;
 
 /// The floating hover tooltip (title + description).
 #[derive(Component)]
@@ -230,12 +242,14 @@ pub fn spawn_skill_window(
     ui_strings: Res<ClientUiStrings>,
     cam_query: Query<Entity, With<Camera2d>>,
     mut state: ResMut<SkillWindowState>,
+    mut layouts: ResMut<HudLayouts>,
 ) {
     let Ok(camera) = cam_query.single() else {
         warn!("skill window: no 2d camera to attach to");
         return;
     };
     *state = SkillWindowState::default();
+    layouts.request(&asset_server, LAYOUT_FILE);
     let s = hud_scale();
 
     let window = spawn_game_window(
@@ -330,76 +344,98 @@ pub fn spawn_skill_window(
             ));
         });
 
-    commands.entity(window.content).with_children(|content| {
-        // tabs + mastery board, rebuilt by the refresh
-        content.spawn((
-            SkillBoardNode,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Px(0.0),
-                top: Val::Px(0.0),
-                width: Val::Px(CONTENT_W * s),
-                height: Val::Px(BOTTOM_Y * s),
-                ..default()
-            },
-        ));
-
-        // bottom SP box (skl_wnd_box art with the SP / total mastery texts)
-        content
-            .spawn((
+    commands
+        .entity(window.content)
+        // the bottom SP bar is built from ifskill.txt once it has loaded
+        .insert(SkillBottomBarPending)
+        .with_children(|content| {
+            // tabs + mastery board, rebuilt by the refresh
+            content.spawn((
+                SkillBoardNode,
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Px(0.0),
-                    top: Val::Px(BOTTOM_Y * s),
+                    top: Val::Px(0.0),
                     width: Val::Px(CONTENT_W * s),
-                    height: Val::Px(BOTTOM_H * s),
+                    height: Val::Px(BOTTOM_Y * s),
                     ..default()
                 },
-                ImageNode {
-                    image: asset_server.load(format!("{ART}skl_wnd_box.ddj")),
-                    image_mode: NodeImageMode::Stretch,
-                    ..default()
-                },
-                Pickable::IGNORE,
-            ))
-            .with_children(|bottom| {
-                let label = |x: f32, y: f32, color: Color, value: &str| {
-                    (
-                        Text::new(value.to_string()),
-                        text_font(8.0),
-                        TextColor(color),
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(x * s),
-                            top: Val::Px(y * s),
-                            ..default()
-                        },
-                        Pickable::IGNORE,
-                    )
-                };
-                // ifskill.txt / MainSkillWnd ids 21-24: the label/number pairs
-                // at x 14/86/183/293, y 311 (box-local 12), with the data's own
-                // FontColor per pair.
-                let y = SP_LABEL_Y;
-                bottom.spawn(label(
-                    BOTTOM_LABEL_X[0],
-                    y,
-                    SP_COLOR,
-                    ui_strings.get_or("UIIT_STT_SKILLPOINT", "Skill point"),
-                ));
-                bottom.spawn((label(BOTTOM_LABEL_X[1], y, SP_COLOR, "0"), SkillSpText));
-                bottom.spawn(label(
-                    BOTTOM_LABEL_X[2],
-                    y,
-                    MASTERY_COLOR,
-                    ui_strings.get_or("PARAM_MASTERY_LEVEL_TOTAL", "Mastery level total"),
-                ));
-                bottom.spawn((
-                    label(BOTTOM_LABEL_X[3], y, MASTERY_COLOR, "0"),
-                    SkillMasteryTotalText,
-                ));
-            });
+            ));
+        });
+}
+
+/// Spawn the bottom SP bar (skl_wnd_box art, the SP and total-mastery
+/// captions and numbers) from `ifskill.txt`, the first window part built by
+/// [`spawn_controls`] instead of from transcribed constants.
+///
+/// Runs until the file has loaded (or failed to), then binds the two number
+/// labels to the markers the refresh writes.
+pub fn spawn_skill_bottom_bar(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    fonts: Res<FontAssets>,
+    ui_strings: Res<ClientUiStrings>,
+    layouts: Res<HudLayouts>,
+    texts: Res<Assets<InterfaceText>>,
+    pending: Query<Entity, With<SkillBottomBarPending>>,
+) {
+    let Ok(content) = pending.single() else {
+        return;
+    };
+    let Some(file) = layouts.get(LAYOUT_FILE, &texts) else {
+        if layouts.failed(LAYOUT_FILE, &asset_server) {
+            warn!("skill window: resinfo/{LAYOUT_FILE} did not load; no SP bar");
+            commands.entity(content).remove::<SkillBottomBarPending>();
+        }
+        return;
+    };
+    commands.entity(content).remove::<SkillBottomBarPending>();
+    let Some(section) = section_with(file, BOTTOM_BOX) else {
+        warn!("skill window: {BOTTOM_BOX} not in resinfo/{LAYOUT_FILE}; no SP bar");
+        return;
+    };
+    let controls = section.structs.iter().filter(|e| {
+        e.name == BOTTOM_BOX
+            || matches!(e.entries.get("ID"), Some(Value::Integer(id)) if BOTTOM_IDS.contains(id))
     });
+    // the bar's labels were drawn 8pt in the `two` face before; FontIndex is
+    // [U] for this client (see layout.rs), so the face stays ours
+    let font = TextFont {
+        font: fonts.two.clone().into(),
+        font_size: FontSize::Px(8.0),
+        ..default()
+    };
+    let spawned = spawn_controls(
+        &mut commands,
+        &asset_server,
+        &ui_strings,
+        &font,
+        controls.collect::<Vec<_>>().into_iter(),
+        content,
+        hud_scale(),
+    );
+    for (id, key, fallback) in BOTTOM_CAPTIONS {
+        let unset = control_by_id(section, id).is_some_and(
+            |e| !matches!(e.entries.get("Text"), Some(Value::Str(t)) if !t.is_empty()),
+        );
+        if let (true, Some(&text)) = (unset, spawned.text_by_id.get(&id)) {
+            commands
+                .entity(text)
+                .insert(Text::new(ui_strings.get_or(key, fallback)));
+        }
+    }
+    match spawned.text_by_id.get(&22) {
+        Some(&text) => {
+            commands.entity(text).insert(SkillSpText);
+        }
+        None => warn!("skill window: {LAYOUT_FILE} has no SP number label (id 22)"),
+    }
+    match spawned.text_by_id.get(&24) {
+        Some(&text) => {
+            commands.entity(text).insert(SkillMasteryTotalText);
+        }
+        None => warn!("skill window: {LAYOUT_FILE} has no mastery total label (id 24)"),
+    }
 }
 
 pub fn cleanup_skill_window(
@@ -2795,8 +2831,8 @@ mod test {
     }
 
     /// `ifskill.txt` — `GDR_SKILL_BOARD` (`int_window_`) is `6,29,351,270` and
-    /// `GDR_SKILL_BOTTOM_BOX` sits at y 299 with the art-sized 364x36
-    /// `skl_wnd_box`, i.e. flush under the board.
+    /// `GDR_SKILL_BOTTOM_BOX` sits at y 299, i.e. flush under the board. The
+    /// box's own rect and labels now come from the file at runtime.
     #[test]
     fn board_frame_and_bottom_box_match_ifskill_rects() {
         assert_eq!(
@@ -2804,10 +2840,7 @@ mod test {
             (6.0, 29.0, 351.0, 270.0)
         );
         assert_eq!(BOTTOM_Y, BOARD_FRAME_Y + BOARD_FRAME_H);
-        assert_eq!((BOTTOM_Y, BOTTOM_H), (299.0, 36.0));
-        // the bar's four labels: ids 21-24 at y 311, i.e. 12 inside the box
-        assert_eq!(BOTTOM_LABEL_X, [14.0, 86.0, 183.0, 293.0]);
-        assert_eq!(BOARD_FRAME_Y + BOARD_FRAME_H + SP_LABEL_Y, 311.0);
+        assert_eq!(BOTTOM_Y, 299.0);
     }
 
     /// `ifskillboard.txt` — the "Lv" caption (`GDR_SKILLBOARD_STATIC_LV`,
