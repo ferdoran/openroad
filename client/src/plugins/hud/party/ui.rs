@@ -14,16 +14,16 @@
 //! character-info window had to subtract its shell origin because its page is
 //! authored against a different host; this one does not.
 //!
-//! Two deliberate omissions, both the same call `character_info/ui.rs` makes:
-//! `GDR_PARTY_FRAMEL` (the page's own `sframe_wnd_` ring at `0,0,364,303`) is
-//! skipped because the mframe ring already draws a frame and the two would
-//! fight, and the page's buttons at y 339..363 overhang the page rect into the
-//! shell's bottom band exactly as they overhang it into MainPopup's.
-//!
-//! The layout closes arithmetically, which is the strongest fidelity check
-//! available without a screenshot: `36 + 8*33 = 300` for the header plus seven
-//! slots, `+4` for the divider, `+33` for the message board = **337**, the
-//! declared page height. `the_layout_closes` pins it.
+//! The page's static part — its `sframe_wnd_` sub-frame around the roster
+//! (`GDR_PARTY_FRAMEL`, `0,0,364,303`), the header and divider tiles, the
+//! message board, the two mode lines with their diamonds and the three footer
+//! buttons — is spawned straight from `ifparty.txt` by `hud::layout` once the
+//! file loads ([`spawn_party_layout`]), and bound by control `ID`. The rows
+//! (header row and the seven `ifpartyslot.txt` slots) are still placed from
+//! the transcribed rects below: their gauges need their size at spawn and
+//! their guild fields are narrowed for our mastery badges. The footer buttons
+//! overhang the page rect (y 339..363) into the shell's bottom band exactly
+//! as they overhang it into MainPopup's.
 //!
 //! The header row is transcribed **separately** from the slot template on
 //! purpose. It looks like the same row translated, and it is not: the ten
@@ -36,6 +36,7 @@ use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
 use bevy::ui_widgets::{Activate, Button};
 
+use crate::assets::resinfo::interface_text::{InterfaceText, Value};
 use crate::assets::FontAssets;
 use crate::plugins::config::hud::PartyPortraitSource;
 use crate::plugins::config::ClientConfig;
@@ -45,6 +46,7 @@ use crate::plugins::hud::context_menu::{
 };
 use crate::plugins::hud::game_window::{self, abs_node};
 use crate::plugins::hud::gauge::{gauge_art_node, gauge_crop_node, gauge_fill_width};
+use crate::plugins::hud::layout::{section_with, spawn_controls, HudLayouts};
 use crate::plugins::hud::party::model::{
     effective_setup, member_vitals, mode_keys, roster_rows, we_lead, PartyWindowState, PARTY_ROWS,
 };
@@ -68,14 +70,19 @@ const WINDOW_TOP: f32 = 80.0;
 const ART_PARTY: &str = "media://interface/party/";
 const ART_COMMON: &str = "media://interface/ifcommon/";
 
-/// `GDR_PARTY_BGTILE_0` — the header row's backdrop.
-const HEADER_TILE_RECT: (f32, f32, f32, f32) = (16.0, 36.0, 332.0, 33.0);
-/// `GDR_PARTY_BGTILE_1` — the divider above the message board.
-const DIVIDER_RECT: (f32, f32, f32, f32) = (27.0, 300.0, 308.0, 4.0);
-/// `GDR_PTY_PARTYSLOT_MSGBOARD` — `pt_msg.ddj` is 364x36 with its bottom three
-/// rows fully transparent, so 33 of it is visible. That transparent tail is
-/// also why the slot pitch is 33 while the slot rect is 36.
-const MSGBOARD_RECT: (f32, f32, f32, f32) = (0.0, 304.0, 364.0, 36.0);
+/// The page's resinfo file and the static controls spawned from it: the
+/// sub-frame, the two tiles, the message board, the mode diamonds, and the
+/// mode lines (49 EXP, 50 item) the refresh writes.
+const LAYOUT_FILE: &str = "ifparty.txt";
+const CHROME_IDS: [i32; 8] = [1, 2, 3, 40, 52, 53, MODE_EXP_ID, MODE_ITEM_ID];
+const MODE_EXP_ID: i32 = 49;
+const MODE_ITEM_ID: i32 = 50;
+/// The footer's `com_button` controls (invite, setting, match).
+const FOOTER: [(i32, PartyButton); 3] = [
+    (20, PartyButton::Invite),
+    (21, PartyButton::Setting),
+    (22, PartyButton::Match),
+];
 
 /// Header row (`ifparty.txt`, page space) — laid out by hand, not derived.
 const H_ICON_FRAME: (f32, f32, f32, f32) = (6.0, 30.0, 36.0, 36.0);
@@ -111,17 +118,6 @@ const S_HP: (f32, f32, f32, f32) = (43.0, 22.0, 136.0, 4.0);
 const S_MP: (f32, f32, f32, f32) = (43.0, 26.0, 136.0, 4.0);
 const S_BUTTON: (f32, f32, f32, f32) = (314.0, 7.0, 44.0, 20.0);
 
-/// Bottom mode readout.
-const OPTION_ITEM_DECO: (f32, f32, f32, f32) = (45.0, 312.0, 12.0, 12.0);
-const OPTION_ITEM_TEXT: (f32, f32, f32, f32) = (57.0, 312.0, 114.0, 17.0);
-const OPTION_EXP_DECO: (f32, f32, f32, f32) = (190.0, 312.0, 12.0, 12.0);
-const OPTION_EXP_TEXT: (f32, f32, f32, f32) = (202.0, 312.0, 114.0, 17.0);
-
-/// The three `com_button.ddj` (76x24) actions.
-const BTN_INVITE: (f32, f32, f32, f32) = (56.0, 339.0, 76.0, 24.0);
-const BTN_SETTING: (f32, f32, f32, f32) = (143.0, 339.0, 76.0, 24.0);
-const BTN_MATCH: (f32, f32, f32, f32) = (230.0, 339.0, 76.0, 24.0);
-
 /// Mastery badges. **Not vanilla** — no mastery control exists in any of this
 /// unit's 70 blocks. The two 16x16 icons are right-aligned inside the guild
 /// field, and the guild text is shortened to make room, so the addition costs
@@ -130,14 +126,14 @@ const BTN_MATCH: (f32, f32, f32, f32) = (230.0, 339.0, 76.0, 24.0);
 const MASTERY_SIZE: f32 = 16.0;
 const MASTERY_GAP: f32 = 2.0;
 
-/// `FontColor` in resinfo is **A,R,G,B**, so `255,167,155,122` is an opaque
-/// sand and `255,240,217,165` an opaque gold — the two readout lines each match
-/// their own diamond.
-const ITEM_COLOR: Color = Color::srgb_u8(167, 155, 122);
-const EXP_COLOR: Color = Color::srgb_u8(240, 217, 165);
-/// `GDR_PTY_STATIC_LEVEL_DATA` declares `Color=255,2255,255,255` — a literal
-/// four-digit component, i.e. a typo in the shipped data. White is the only
-/// sane reading of it.
+/// `FontColor` in resinfo is **A,R,G,B**: the header row's name, "Lv" and
+/// guild (`ifparty.txt` ids 42, 43, 45) declare `255,255,255,148`, an opaque
+/// pale yellow — the leader's row reads apart from the slots, whose texts
+/// declare no `FontColor` and so stay white.
+const HEADER_TEXT_COLOR: Color = Color::srgb_u8(255, 255, 148);
+/// The slots' texts. (`GDR_PTY_STATIC_LEVEL_DATA`, the header's level
+/// number, declares `FontColor=2255,255,255,148` — a four-digit alpha, i.e. a
+/// typo in the shipped data; its RGB still reads as the header's yellow.)
 const TEXT_COLOR: Color = Color::srgb_u8(255, 255, 255);
 
 // --- Markers ----------------------------------------------------------------
@@ -176,6 +172,11 @@ pub struct PartyModeText(pub bool);
 /// Header-row decorations that only make sense when somebody is drawn there.
 #[derive(Component)]
 pub struct PartyHeaderDeco;
+
+/// The content's backdrop layer the data-driven controls are spawned into
+/// (first child, so the rows draw over it), while it waits for the file.
+#[derive(Component)]
+pub struct PartyLayoutPending;
 
 /// Which of the three footer buttons was pressed.
 #[derive(Component, Clone, Copy)]
@@ -218,11 +219,13 @@ pub fn spawn_party_window(
     ui_strings: Res<ClientUiStrings>,
     config: Res<ClientConfig>,
     cam_query: Query<Entity, With<Camera2d>>,
+    mut layouts: ResMut<HudLayouts>,
 ) {
     let Ok(camera) = cam_query.single() else {
         warn!("party: no 2d camera to attach to");
         return;
     };
+    layouts.request(&asset_server, LAYOUT_FILE);
     let s = hud_scale();
     let show_masteries = config.hud.party.show_masteries;
 
@@ -273,16 +276,19 @@ pub fn spawn_party_window(
             )
         };
 
-        // --- chrome ---------------------------------------------------------
-        content.spawn(img(
-            HEADER_TILE_RECT,
-            format!("{ART_COMMON}bg_tile/com_bg_tile_b.ddj"),
+        // --- backdrop: filled from ifparty.txt by spawn_party_layout -------
+        content.spawn((
+            PartyLayoutPending,
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Px(CONTENT_W * s),
+                height: Val::Px(CONTENT_H * s),
+                ..default()
+            },
+            Pickable::IGNORE,
         ));
-        content.spawn(img(
-            DIVIDER_RECT,
-            format!("{ART_COMMON}bg_tile/com_bg_tile_a.ddj"),
-        ));
-        content.spawn(img(MSGBOARD_RECT, format!("{ART_PARTY}pt_msg.ddj")));
 
         // --- header row (row 0) --------------------------------------------
         content.spawn((
@@ -311,12 +317,20 @@ pub fn spawn_party_window(
         ));
 
         let header_guild = guild_field(H_GUILD, show_masteries);
-        spawn_text(content, PartyName(0), H_NAME, text_font(9.0), TEXT_COLOR, s);
+        spawn_text(
+            content,
+            PartyName(0),
+            H_NAME,
+            text_font(9.0),
+            HEADER_TEXT_COLOR,
+            s,
+        );
         spawn_static_label(
             content,
             H_LEVEL_LABEL,
             ui_strings.get_or("UIIT_STT_LEVEL_LV", "Lv"),
             text_font(9.0),
+            HEADER_TEXT_COLOR,
             s,
         );
         spawn_text(
@@ -324,7 +338,7 @@ pub fn spawn_party_window(
             PartyLevel(0),
             H_LEVEL_VALUE,
             text_font(9.0),
-            TEXT_COLOR,
+            HEADER_TEXT_COLOR,
             s,
         );
         spawn_text(
@@ -332,7 +346,7 @@ pub fn spawn_party_window(
             PartyGuild(0),
             header_guild,
             text_font(8.0),
-            TEXT_COLOR,
+            HEADER_TEXT_COLOR,
             s,
         );
         spawn_gauge(
@@ -409,6 +423,7 @@ pub fn spawn_party_window(
                         S_LEVEL_LABEL,
                         ui_strings.get_or("UIIT_STT_LEVEL_LV", "Lv"),
                         text_font(9.0),
+                        TEXT_COLOR,
                         s,
                     );
                     spawn_text(
@@ -448,62 +463,102 @@ pub fn spawn_party_window(
                     spawn_row_button(slot, &asset_server, &fonts, row, S_BUTTON, &ui_strings, s);
                 });
         }
-
-        // --- bottom mode readout -------------------------------------------
-        content.spawn(img(
-            OPTION_ITEM_DECO,
-            format!("{ART_COMMON}com_diamond.ddj"),
-        ));
-        content.spawn(img(OPTION_EXP_DECO, format!("{ART_COMMON}com_diamond.ddj")));
-        spawn_text(
-            content,
-            PartyModeText(false),
-            OPTION_ITEM_TEXT,
-            text_font(9.0),
-            ITEM_COLOR,
-            s,
-        );
-        spawn_text(
-            content,
-            PartyModeText(true),
-            OPTION_EXP_TEXT,
-            text_font(9.0),
-            EXP_COLOR,
-            s,
-        );
-
-        // --- footer buttons -------------------------------------------------
-        for (action, rect, key, fallback) in [
-            (
-                PartyButton::Invite,
-                BTN_INVITE,
-                "UIIT_CTL_INVITE_PARTY",
-                "Invite",
-            ),
-            (
-                PartyButton::Setting,
-                BTN_SETTING,
-                "UIIT_CTL_PARTY_SETTING",
-                "Set",
-            ),
-            (
-                PartyButton::Match,
-                BTN_MATCH,
-                "UIIT_CTL_PARTYMATCH_MAINBUTTEN",
-                "Party match",
-            ),
-        ] {
-            spawn_footer_button(
-                content,
-                &asset_server,
-                &fonts,
-                action,
-                rect,
-                ui_strings.get_or(key, fallback),
-                s,
-            );
-        }
     });
+}
+
+/// Spawn the page's static controls from `ifparty.txt` into the backdrop
+/// layer once the file loads, and bind the two mode lines and the footer
+/// buttons by control `ID`.
+pub fn spawn_party_layout(
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    fonts: Res<FontAssets>,
+    ui_strings: Res<ClientUiStrings>,
+    layouts: Res<HudLayouts>,
+    texts: Res<Assets<InterfaceText>>,
+    pending: Query<Entity, With<PartyLayoutPending>>,
+) {
+    let Ok(layer) = pending.single() else {
+        return;
+    };
+    let Some(file) = layouts.get(LAYOUT_FILE, &texts) else {
+        if layouts.failed(LAYOUT_FILE, &asset_server) {
+            warn!("party: resinfo/{LAYOUT_FILE} did not load; no frame, footer or mode lines");
+            commands.entity(layer).remove::<PartyLayoutPending>();
+        }
+        return;
+    };
+    commands.entity(layer).remove::<PartyLayoutPending>();
+    let Some(section) = section_with(file, "GDR_PTY_BTN_INVITE") else {
+        warn!("party: resinfo/{LAYOUT_FILE} has no party page");
+        return;
+    };
+    let s = hud_scale();
+    let font = |size: f32| TextFont {
+        font: fonts.two.clone().into(),
+        font_size: FontSize::Px(size),
+        ..default()
+    };
+    let with_ids = |ids: &[i32]| {
+        section
+            .structs
+            .iter()
+            .filter(|e| matches!(e.entries.get("ID"), Some(Value::Integer(id)) if ids.contains(id)))
+            .collect::<Vec<_>>()
+    };
+
+    let chrome = spawn_controls(
+        &mut commands,
+        &asset_server,
+        &ui_strings,
+        &font(9.0),
+        with_ids(&CHROME_IDS).into_iter(),
+        layer,
+        s,
+    );
+    for (id, marker) in [
+        (MODE_ITEM_ID, PartyModeText(false)),
+        (MODE_EXP_ID, PartyModeText(true)),
+    ] {
+        match chrome.text_by_id.get(&id) {
+            Some(&text) => {
+                commands.entity(text).insert(marker);
+            }
+            None => warn!("party: no mode line (id {id}) in {LAYOUT_FILE}"),
+        }
+    }
+
+    let footer_ids = FOOTER.map(|(id, _)| id);
+    let footer = spawn_controls(
+        &mut commands,
+        &asset_server,
+        &ui_strings,
+        &font(8.5),
+        with_ids(&footer_ids).into_iter(),
+        layer,
+        s,
+    );
+    for (id, action) in FOOTER {
+        let Some(&button) = footer.by_id.get(&id) else {
+            warn!("party: no footer button (id {id}) in {LAYOUT_FILE}");
+            continue;
+        };
+        commands
+            .entity(button)
+            .insert((
+                action,
+                Button,
+                Hovered::default(),
+                Pickable::default(),
+                ImageButtonStyle {
+                    normal: asset_server.load(format!("{ART_COMMON}com_button.ddj")),
+                    hover: asset_server.load(format!("{ART_COMMON}com_button_focus.ddj")),
+                    press: asset_server.load(format!("{ART_COMMON}com_button_press.ddj")),
+                    disable: asset_server.load(format!("{ART_COMMON}com_button_disable.ddj")),
+                },
+            ))
+            .observe(on_footer_button);
+    }
 }
 
 /// A value text field: one marker, one `Text`, no background.
@@ -531,12 +586,13 @@ fn spawn_static_label(
     rect: (f32, f32, f32, f32),
     text: &str,
     font: TextFont,
+    color: Color,
     s: f32,
 ) {
     parent.spawn((
         Text::new(text.to_string()),
         font,
-        TextColor(TEXT_COLOR),
+        TextColor(color),
         abs_node(rect, s),
         Pickable::IGNORE,
     ));
@@ -631,57 +687,6 @@ fn spawn_row_button(
                     position_type: PositionType::Absolute,
                     left: Val::Px(0.0),
                     top: Val::Px(4.0 * s),
-                    width: Val::Px(rect.2 * s),
-                    ..default()
-                },
-                Pickable::IGNORE,
-            ));
-        });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn spawn_footer_button(
-    parent: &mut RelatedSpawnerCommands<ChildOf>,
-    asset_server: &AssetServer,
-    fonts: &FontAssets,
-    action: PartyButton,
-    rect: (f32, f32, f32, f32),
-    caption: &str,
-    s: f32,
-) {
-    parent
-        .spawn((
-            action,
-            Button,
-            Hovered::default(),
-            ImageButtonStyle {
-                normal: asset_server.load(format!("{ART_COMMON}com_button.ddj")),
-                hover: asset_server.load(format!("{ART_COMMON}com_button_focus.ddj")),
-                press: asset_server.load(format!("{ART_COMMON}com_button_press.ddj")),
-                disable: asset_server.load(format!("{ART_COMMON}com_button_disable.ddj")),
-            },
-            ImageNode {
-                image: asset_server.load(format!("{ART_COMMON}com_button.ddj")),
-                image_mode: NodeImageMode::Stretch,
-                ..default()
-            },
-            abs_node(rect, s),
-        ))
-        .observe(on_footer_button)
-        .with_children(|button| {
-            button.spawn((
-                Text::new(caption.to_string()),
-                TextFont {
-                    font: fonts.two.clone().into(),
-                    font_size: FontSize::Px(8.5 * s),
-                    ..default()
-                },
-                TextColor(TEXT_COLOR),
-                TextLayout::justify(Justify::Center),
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(0.0),
-                    top: Val::Px(6.0 * s),
                     width: Val::Px(rect.2 * s),
                     ..default()
                 },
@@ -1248,21 +1253,13 @@ mod tests {
             .expect("the party painters must build a valid schedule");
     }
 
-    /// The page's own arithmetic, which is the strongest fidelity check there
-    /// is without a screenshot: header + 8 rows of 33 lands exactly on the
-    /// divider, and the divider plus the visible message board lands exactly on
-    /// the declared page height of 337.
+    /// The header row sits one 33-unit pitch above the first slot, on
+    /// `GDR_PARTY_BGTILE_0`'s `16,36,332,33`, and the last slot ends on the
+    /// divider tile at y 300.
     #[test]
-    fn the_layout_closes() {
-        let header_top = HEADER_TILE_RECT.1;
-        assert_eq!(header_top, 36.0);
-        // header row + 7 slots, all at the 33 px pitch
-        let last_slot_bottom = SLOT_TOP + 7.0 * SLOT_PITCH;
-        assert_eq!(header_top + 8.0 * SLOT_PITCH, last_slot_bottom);
-        assert_eq!(last_slot_bottom, DIVIDER_RECT.1);
-        // divider (4) + the message board's visible 33 of its 36
-        assert_eq!(DIVIDER_RECT.1 + DIVIDER_RECT.3, MSGBOARD_RECT.1);
-        assert_eq!(MSGBOARD_RECT.1 + 33.0, 337.0);
+    fn the_rows_fill_the_roster_area() {
+        assert_eq!(SLOT_TOP - SLOT_PITCH, 36.0);
+        assert_eq!(SLOT_TOP + 7.0 * SLOT_PITCH, 300.0);
     }
 
     /// The shell reproduces MainPopup's outer width exactly, which is what lets

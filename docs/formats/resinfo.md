@@ -70,13 +70,25 @@ file) and also accepts a UTF-8 or UTF-16LE BOM.
 `client/src/plugins/hud/layout.rs` spawns HUD controls straight from a loaded
 file: one absolutely placed UI node per control, painted from its own `Rect`,
 `DDJ` (a single image, a `CIFNormalTile` tile, or an 8-piece frame when the
-path ends in `_`), `UV_LT`/`UV_RB` atlas cut, `Color`, `Text` key,
-`FontColor` and `HAlign`/`VAlign`. The first control listed draws on top. A
+path ends in `_`), `UV_LT`/`UV_RB` atlas cut, `Text` key, `FontColor` and `HAlign`/`VAlign`.
+The first control listed draws on top. A `Rect` with a zero width or height
+(`0,299,0,0`) means "art-sized": the node takes the image's (or its UV cut's)
+pixel size once loaded; most buttons and decorations are authored that way.
+`Color` is **not** a tint: sibling controls carry unrelated random values, some
+not even valid colours (`255,207,364,303`), so it reads as an editor colour and
+art is drawn untinted. A
 window requests its file through `HudLayouts`, picks the controls it wants
 (`section_with`, `control`, `control_by_id`), and binds behaviour through the
 returned entities, by name or by `ID`, the way the original's window code finds
 its children.
 
-First consumer: the skill window's bottom SP bar (`ifskill.txt`,
-`GDR_SKILL_BOTTOM_BOX` plus ids 21-24). The rest of the HUD still uses
-transcribed constants; windows move over one at a time.
+Consumers so far:
+
+- the skill window: page chrome and board frame (`ifskill.txt` `Create`), the
+  SP bar (`MainSkillWnd`), the mastery header band and the rows' scroll region
+  (`ifskillboard.txt`), and the tab caption (`ifskill_mastery.txt`);
+- the party page's static part (`ifparty.txt`): sub-frame, tiles, message
+  board, mode lines and the three footer buttons.
+
+The rest of the HUD still uses transcribed constants; windows move over one at
+a time.

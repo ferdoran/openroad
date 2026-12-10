@@ -28,6 +28,16 @@
 //!   size is known.
 //! - **Text.** `Text` is a `textuisystem` key, drawn in the control's
 //!   `FontColor` with its `HAlign`/`VAlign`.
+//! - **Art-sized controls.** A `Rect` with a zero width or height (`0,299,0,0`
+//!   for the skill window's SP box, `56,339,0,0` for every party button) means
+//!   "as big as the art": the size is taken from the image (or its UV cut)
+//!   once it has loaded. Most decorations and buttons in the corpus are
+//!   authored this way.
+//! - **`Color` is not a tint.** It is an editor colour: sibling controls carry
+//!   unrelated random values (`255,72,211,143` on the SP box, `255,23,197,62`
+//!   on the number next to it, `255,207,364,303` — not even a colour — on the
+//!   party sub-frame), so painting with it would dye every piece of art. Art
+//!   is drawn untinted, like the original.
 //!
 //! What the caller still decides: which controls to spawn, the font (the
 //! `FontIndex` → face mapping is [U] in this client, see `FontAssets`), and
@@ -48,7 +58,7 @@ pub struct HudLayoutPlugin;
 impl Plugin for HudLayoutPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<HudLayouts>()
-            .add_systems(Update, (resolve_layout_uvs, resolve_layout_frames));
+            .add_systems(Update, (resolve_layout_art, resolve_layout_frames));
     }
 }
 
@@ -210,7 +220,13 @@ pub fn frame_piece_rects(w: f32, h: f32, sizes: [Vec2; 8]) -> [(f32, f32, f32, f
     ]
 }
 
-/// A control's `Rect` as `(x, y, w, h)` window units.
+/// A control's `Rect` as `(x, y, w, h)` window units — for a window that
+/// only needs the data's placement of an area it fills itself (a scroll
+/// region, a slot row).
+pub fn control_rect(element: &Element) -> (f32, f32, f32, f32) {
+    rect_of(&Properties::from(&element.entries))
+}
+
 fn rect_of(props: &Properties) -> (f32, f32, f32, f32) {
     let r = props.rect;
     (r.min.x, r.min.y, r.width(), r.height())
@@ -256,6 +272,7 @@ fn spawn_control(
 ) -> (Entity, Option<Entity>) {
     let props = Properties::from(&element.entries);
     let rect = rect_of(&props);
+    let art_sized = rect.2 == 0.0 || rect.3 == 0.0;
     let mut entity = commands.spawn((
         Name::new(element.name.clone()),
         abs_node(rect, s),
@@ -268,6 +285,7 @@ fn spawn_control(
     // data leaves `Text` empty, because that is the control a window fills
     // with a live value (a counter, a name).
     let is_label = art == Art::None;
+    let is_frame = matches!(art, Art::Frame { .. });
     match art {
         Art::None => {}
         Art::Image { path, tiled } => {
@@ -283,26 +301,32 @@ fn spawn_control(
             let image = asset_server.load(path);
             entity.insert(ImageNode {
                 image: image.clone(),
-                color: props.color,
                 image_mode,
                 ..default()
             });
-            if let Some((lt, rb)) = uv_cut(&props) {
-                entity.insert(LayoutUv { image, lt, rb });
+            let cut = uv_cut(&props);
+            if cut.is_some() || art_sized {
+                entity.insert(LayoutArt {
+                    image,
+                    cut,
+                    art_sized,
+                    scale: s,
+                });
             }
         }
         Art::Frame { prefix } => {
             entity.insert(LayoutFrame {
                 pieces: FRAME_PIECES.map(|p| asset_server.load(format!("{prefix}{p}.ddj"))),
                 size: Vec2::new(rect.2, rect.3),
-                color: props.color,
                 scale: s,
             });
         }
     }
 
+    // A frame's `Text` (the party sub-frame's `UIIT_STT_PARTY_INFO`) is a
+    // caption its window code places, not a label over the ring.
     let mut text_entity = None;
-    if is_label || !props.text.is_empty() {
+    if is_label || (!props.text.is_empty() && !is_frame) {
         let text = strings.get(&props.text).unwrap_or(&props.text).to_string();
         let mut font = font.clone();
         font.font_size = scaled_font_size(&font.font_size, s);
@@ -344,13 +368,15 @@ fn align_items(v: bevy::ui::AlignSelf) -> AlignItems {
     }
 }
 
-/// An image control whose UVs cut a sub-rect out of its art, waiting for the
-/// art's pixel size.
+/// An image control waiting for its art's pixel size: to cut its UV
+/// sub-rect out of it, to take its own size from it (a zero `Rect` extent),
+/// or both.
 #[derive(Component)]
-pub struct LayoutUv {
+pub struct LayoutArt {
     image: Handle<Image>,
-    lt: Vec2,
-    rb: Vec2,
+    cut: Option<(Vec2, Vec2)>,
+    art_sized: bool,
+    scale: f32,
 }
 
 /// A frame control waiting for its 8 pieces' art sizes.
@@ -358,21 +384,32 @@ pub struct LayoutUv {
 pub struct LayoutFrame {
     pieces: [Handle<Image>; 8],
     size: Vec2,
-    color: Color,
     scale: f32,
 }
 
-fn resolve_layout_uvs(
+fn resolve_layout_art(
     mut commands: Commands,
     images: Res<Assets<Image>>,
-    mut pending: Query<(Entity, &LayoutUv, &mut ImageNode)>,
+    mut pending: Query<(Entity, &LayoutArt, &mut ImageNode, &mut Node)>,
 ) {
-    for (entity, cut, mut node) in &mut pending {
-        let Some(image) = images.get(&cut.image) else {
+    for (entity, art, mut image_node, mut node) in &mut pending {
+        let Some(image) = images.get(&art.image) else {
             continue;
         };
-        node.rect = Some(uv_pixel_rect(cut.lt, cut.rb, image.size_f32()));
-        commands.entity(entity).remove::<LayoutUv>();
+        let size = image.size_f32();
+        let drawn = match art.cut {
+            Some((lt, rb)) => {
+                let cut = uv_pixel_rect(lt, rb, size);
+                image_node.rect = Some(cut);
+                cut.size()
+            }
+            None => size,
+        };
+        if art.art_sized {
+            node.width = Val::Px(drawn.x * art.scale);
+            node.height = Val::Px(drawn.y * art.scale);
+        }
+        commands.entity(entity).remove::<LayoutArt>();
     }
 }
 
@@ -402,10 +439,11 @@ fn resolve_layout_frames(
                         abs_node(rect, frame.scale),
                         ImageNode {
                             image,
-                            color: frame.color,
                             image_mode: NodeImageMode::Stretch,
                             ..default()
                         },
+                        // under any child the window adds to the frame
+                        ZIndex(-1),
                         Pickable::IGNORE,
                     ));
                 }
@@ -445,7 +483,7 @@ mod test {
                 GDR_BOX:CIFStatic
                 {
                     ClientRect=RECT,"0,0,0,0"
-                    Color=COLOR,"255,255,255,255"
+                    Color=COLOR,"255,72,211,143"
                     DDJ=STRING,"interface\\skill\\skl_wnd_box.ddj"
                     FontColor=COLOR,"255,255,255,255"
                     FontIndex=INTEGER,"0"
@@ -597,6 +635,54 @@ mod test {
         );
     }
 
+    /// A zero `Rect` extent takes the art's size (here: its UV cut's) once
+    /// the image is in.
+    #[test]
+    fn zero_extent_controls_take_the_art_size() {
+        let mut app = App::new();
+        app.add_plugins((
+            bevy::app::TaskPoolPlugin::default(),
+            bevy::asset::AssetPlugin::default(),
+        ))
+        .init_asset::<Image>()
+        .add_systems(Update, resolve_layout_art);
+        let image = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .add(Image::new_fill(
+                bevy::render::render_resource::Extent3d {
+                    width: 64,
+                    height: 32,
+                    depth_or_array_layers: 1,
+                },
+                bevy::render::render_resource::TextureDimension::D2,
+                &[0, 0, 0, 255],
+                bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+                bevy::asset::RenderAssetUsages::default(),
+            ));
+        let control = app
+            .world_mut()
+            .spawn((
+                abs_node((10.0, 20.0, 0.0, 0.0), 2.0),
+                ImageNode::new(image.clone()),
+                LayoutArt {
+                    image,
+                    cut: Some((Vec2::ZERO, Vec2::splat(0.5))),
+                    art_sized: true,
+                    scale: 2.0,
+                },
+            ))
+            .id();
+        app.update();
+        let node = app.world().get::<Node>(control).unwrap();
+        assert_eq!((node.width, node.height), (Val::Px(64.0), Val::Px(32.0)));
+        assert_eq!(
+            app.world().get::<ImageNode>(control).unwrap().rect,
+            Some(Rect::new(0.0, 0.0, 32.0, 16.0))
+        );
+        assert!(app.world().get::<LayoutArt>(control).is_none());
+    }
+
     /// Spawning places every control from its own rect, keys it by name and
     /// ID, resolves its text key, and keeps the file's draw order.
     #[test]
@@ -640,8 +726,13 @@ mod test {
         assert_eq!((node.left, node.top), (Val::Px(0.0), Val::Px(598.0)));
         assert_eq!((node.width, node.height), (Val::Px(728.0), Val::Px(72.0)));
         assert!(
-            world.get::<LayoutUv>(boxed).is_some(),
+            world.get::<LayoutArt>(boxed).is_some(),
             "the cut waits for the art"
+        );
+        assert_eq!(
+            world.get::<ImageNode>(boxed).unwrap().color,
+            Color::WHITE,
+            "the editor Color is not a tint"
         );
 
         let label_node = world.get::<Node>(label).unwrap();
