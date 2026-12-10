@@ -104,8 +104,8 @@ pub fn skill_window_needs_refresh(
     index: Res<SkillGroupIndex>,
     progress: Res<PlayerProgress>,
     fresh: Query<(), Added<super::ui::SkillWindowRoot>>,
-    // the SP bar is spawned from resinfo after the window, once the file loads
-    fresh_bar: Query<(), Added<super::ui::SkillSpText>>,
+    // the board is laid out from resinfo after the window, once the files load
+    fresh_layout: Query<(), Added<super::ui::SkillBoardArea>>,
 ) -> bool {
     state.is_changed()
         || race.is_changed()
@@ -113,7 +113,7 @@ pub fn skill_window_needs_refresh(
         || index.is_changed()
         || progress.is_changed()
         || !fresh.is_empty()
-        || !fresh_bar.is_empty()
+        || !fresh_layout.is_empty()
 }
 
 /// Keep quickslot skill references consistent with the book: leveling a

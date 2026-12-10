@@ -1,29 +1,31 @@
 //! Skill window layout, interactions and refresh.
 //!
-//! Idea: like the other HUDs the layout is hand-transcribed from the vanilla
-//! resinfo definitions (`ifskill.txt` 364×333 main window, `ifskillboard.txt`
-//! per-mastery board, `ifskill_slot.txt` per-skill cell,
-//! `ifskillpracticebox.txt` for the level-up confirmation) with the shared
-//! `game_window` chrome standing in for the vanilla equip_window frame.
-//! Structure mirrors vanilla: two tab rows — the race's top-level trees
-//! (CH Weapon/Force, EU Physical/Magical/Assist; mastery table col 6, on
-//! the generic `com_tab_on/off` art) over per-mastery tabs
-//! (`skl_mastery_tab_on/off` art) — then one mastery board:
-//! the `skl_mastery_subject` header band and the mastery's skill *branches*,
-//! one `skl_mastery_bar` row each (branch icon socket + 9 skill sockets,
-//! art-verified 328 = 4+32+4+9×32). A branch is the prerequisite chain of
-//! skill groups extending to the right (SMASH_A → SMASH_B → ...). Learned
-//! cells carry a level number and a `skl_button_add` level-up button
-//! (`skl_level_max` once the ladder tops out); the closed-book art hides a
-//! skill only while its mastery level is unmet — other unmet conditions
-//! (prereq skill level, SP) keep the icon but drop the button, and the
-//! tooltip lists every requirement (unmet ones in red). Level-ups go
-//! through the practice box (confirm/cancel + SP cost)
+//! Idea: the window is split the way the original splits it. Everything the
+//! data places is spawned from the resinfo files by `hud::layout` once they
+//! load ([`spawn_skill_layout`]): the page chrome and the board frame
+//! (`ifskill.txt` `Create`), the SP bar (`MainSkillWnd`), and the mastery
+//! header band inside the board (`ifskillboard.txt`: subject art, icon,
+//! name, level-up button, "Lv" caption and number), whose controls are then
+//! bound by `ID`. The scroll region's rect (`GDR_SKILLBOARD_BOARD`) is read
+//! from the same file. What the original creates in *code* — the race's
+//! tree tabs (generic `com_tab` art) and the per-mastery tabs
+//! (`skl_mastery_tab` art, captioned by `ifskill_mastery.txt`) — plus the
+//! branch rows themselves are rebuilt by [`refresh_skill_window`], placed
+//! with the few constants below.
+//!
+//! A branch row is one `skl_mastery_bar` (branch icon socket + 8 skill
+//! sockets, art-verified 328 = 4+32+4+9×32 incl. the socket frames): the
+//! prerequisite chain of skill groups extending to the right
+//! (SMASH_A → SMASH_B → ...). Learned cells carry a level number and a
+//! `skl_button_add` level-up button (`skl_level_max` once the ladder tops
+//! out); the closed-book art hides a skill only while its mastery level is
+//! unmet — other unmet conditions (prereq skill level, SP) keep the icon but
+//! drop the button, and the tooltip lists every requirement (unmet ones in
+//! red). Level-ups go through the practice box (confirm/cancel + SP cost)
 //! instead of applying immediately. Left-press on a learned skill starts a
 //! vanilla click-carry toward the underbar (shared `DragGhost` + the
 //! `SkillDrag` resource, cancelled by Escape/right-click or a click that
-//! misses every slot); right-press is inert — withdrawal waits for the
-//! removal-box UI.
+//! misses every slot); right-press opens the withdrawal box.
 
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
@@ -33,9 +35,12 @@ use bevy::ui_widgets::{Activate, Button};
 use crate::assets::resinfo::interface_text::{InterfaceText, Value};
 use crate::assets::textdata::skilldata::SkillData;
 use crate::assets::FontAssets;
+use crate::plugins::hud::game_window::abs_node;
 use crate::plugins::hud::game_window::spawn_game_window;
 use crate::plugins::hud::inventory::ui::{drag_ghost_bundle, DragGhost};
-use crate::plugins::hud::layout::{control_by_id, section_with, spawn_controls, HudLayouts};
+use crate::plugins::hud::layout::{
+    control, control_by_id, control_rect, section_with, spawn_controls, HudLayouts,
+};
 use crate::plugins::hud::magic_state_board::BuffIcon;
 use crate::plugins::hud::scale::hud_scale;
 use crate::plugins::hud::skill_window::model::{
@@ -52,53 +57,35 @@ use crate::plugins::textdata::{
 };
 use crate::plugins::ui_v2::style::ImageButtonStyle;
 
-// --- Layout constants (resinfo/ifskill*.txt + art extents, window units) ----
+// --- Layout constants (window units) ----------------------------------------
 
-/// Page extent: `GDR_SKILL_FRAME:CIFFrame` is `0,0,364,333` (`ifskill.txt`),
-/// the same 364x333 as the MainPopup page `GDR_SKILL` id 73 occupies
-/// (`ifmainpopup.txt:84`). The vanilla page carries no title bar of its own —
-/// MainPopup hosting is #302 (#307 turned out to be the shared-chrome issue
-/// and is closed) — so page coordinates are our content
-/// coordinates and the rects below are used unshifted.
+/// The page: `GDR_SKILL_FRAME` is `0,0,364,333` (`ifskill.txt`), the extent
+/// of MainPopup's `GDR_SKILL` page (id 73).
 const CONTENT_W: f32 = 364.0;
-const CONTENT_H: f32 = 333.0;
-/// Top tree tabs use the generic (icon-free) com_tab art, 60×24, with a
-/// centered text label.
-const TOP_TAB_W: f32 = 60.0;
+const PAGE_H: f32 = 333.0;
+/// MainPopup hosts `GDR_SKILL` at `13,63` while its other pages start at
+/// y 38 (`GDR_PARTY` `13,38`, `ifmainpopup.txt`): the skill page leaves 25
+/// units free above itself, and that is where its tree tabs hang. Our shell
+/// insets every page alike, so the page is pushed down by the same 25.
+const PAGE_TOP: f32 = 25.0;
+const CONTENT_H: f32 = PAGE_TOP + PAGE_H;
+/// The tree tabs are created in code, not data: `com_tab` art at 53×24 on a
+/// 55-unit pitch from page x 4, their top 23 units above the page, so they
+/// end 1 unit inside it.
+const TOP_TAB_X: f32 = 4.0;
+const TOP_TAB_Y: f32 = -23.0;
+const TOP_TAB_W: f32 = 53.0;
 const TOP_TAB_H: f32 = 24.0;
-/// Per-mastery tabs use the plain (icon-free) skl_mastery_tab art, 68×28 —
-/// vanilla renders the labels as text on it.
+const TOP_TAB_PITCH: f32 = 55.0;
+/// The per-mastery tabs, also code-placed: a strip at page `12,4,330,28`
+/// holding one 68×28 `skl_mastery_tab` per mastery, butted edge to edge
+/// (the art is 68×28 and the pitch equals it). The strip sits on
+/// `GDR_SKILL_BG` (`27,12,319,17`) and overlaps the board frame's top edge
+/// (y 29) by 3.
+const MASTERY_TABS_X: f32 = 12.0;
+const MASTERY_TABS_Y: f32 = 4.0;
 const TAB_W: f32 = 68.0;
 const TAB_H: f32 = 28.0;
-const MASTERY_TABS_Y: f32 = 24.0;
-/// The int_window_ 9-piece board frame (16px opaque pieces, ~4px outer
-/// ridge) around the mastery board, vanilla's GDR_SKILL_BOARD frame
-/// (ifskill.txt: int_window_ at 6,29,351,270) — the sub-mastery tabs sit
-/// on its top edge, the header/rows/scrollbar live inside it.
-const BOARD_X: f32 = 6.0;
-const BOARD_W: f32 = 351.0;
-const BOARD_FRAME_Y: f32 = 29.0;
-const BOARD_FRAME_H: f32 = 270.0;
-const BOARD_FRAME_PIECE: f32 = 16.0;
-/// Mastery header band (skl_mastery_subject art is 352×44), tucked flush
-/// under the sub-mastery tabs (which end at MASTERY_TABS_Y + TAB_H = 52).
-const HEADER_Y: f32 = 52.0;
-const HEADER_W: f32 = 352.0;
-const HEADER_H: f32 = 44.0;
-/// The "Lv N" mastery-level box inside the header (vanilla
-/// GDR_SKILLBOARD_MASTERYLEV rect, text centered both ways).
-const LEVEL_BOX: (f32, f32, f32, f32) = (291.0, 12.0, 46.0, 24.0);
-/// Its localized "Lv" caption, a separate static in the data
-/// (`GDR_SKILLBOARD_STATIC_LV`, `UIIT_STT_LEVEL_LV`).
-const LV_LABEL_BOX: (f32, f32, f32, f32) = (267.0, 12.0, 40.0, 24.0);
-/// The scrollable branch-row area, inset like vanilla's scroll region
-/// (ifskillboard.txt GDR_SKILLBOARD_BOARD: 4,41,342,225, board-local — rows
-/// and scrollbar packed flush). The y is ours, pushed down by the two tab
-/// rows the vanilla data does not place anywhere ([U]); the height is
-/// clamped to the board frame's inner bottom edge (29 + 270 - 16).
-const ROWS_X: f32 = 4.0;
-const ROWS_Y: f32 = 96.0;
-const ROWS_H: f32 = BOARD_FRAME_Y + BOARD_FRAME_H - BOARD_FRAME_PIECE - ROWS_Y;
 /// One branch row: skl_mastery_bar art, 328×60 — art-measured: the branch
 /// socket frame at (2,2), then 8 skill socket frames on a 36px pitch from
 /// x 35; the 32px icons sit inset in the frames (x 38+36k, y 2), which
@@ -115,15 +102,15 @@ const SOCKET_PITCH: f32 = 36.0;
 /// `ifskill_slot.txt` id2 `0,32,32,20` — the add button sits flush under the
 /// 32px icon.
 const BUTTON_Y: f32 = 32.0;
-/// Where the board ends and the skl_wnd_box SP bar begins
-/// (`GDR_SKILL_BOTTOM_BOX` at y 299). The bar itself — box art and its four
-/// labels — is spawned from `ifskill.txt` by [`spawn_skill_bottom_bar`]; only
-/// the board's height still needs this edge.
-const BOTTOM_Y: f32 = 299.0;
-/// The resinfo file the bottom bar is read from, and its controls: the box
-/// by name, then `MainSkillWnd` ids 21-24, the skill-point caption/number
-/// and the mastery-total caption/number pairs (x 14/86/183/293, y 311).
+/// The resinfo files the window is built from.
 const LAYOUT_FILE: &str = "ifskill.txt";
+const BOARD_FILE: &str = "ifskillboard.txt";
+const TAB_FILE: &str = "ifskill_mastery.txt";
+/// `ifskill.txt`: the board (`CIFSkillBoard`, an `int_window_` frame that
+/// `ifskillboard.txt` fills) and the bottom SP bar — the box by name, then
+/// `MainSkillWnd` ids 21-24, the skill-point caption/number and the
+/// mastery-total caption/number pairs.
+const BOARD: &str = "GDR_SKILL_BOARD";
 const BOTTOM_BOX: &str = "GDR_SKILL_BOTTOM_BOX";
 const BOTTOM_IDS: [i32; 4] = [21, 22, 23, 24];
 /// The two captions' textuisystem keys, used only when the data leaves a
@@ -132,6 +119,17 @@ const BOTTOM_CAPTIONS: [(i32, &str, &str); 2] = [
     (21, "UIIT_STT_SKILLPOINT", "Skill point"),
     (23, "PARAM_MASTERY_LEVEL_TOTAL", "Mastery level total"),
 ];
+/// `ifskillboard.txt` control IDs (board-local): the scroll region the rows
+/// fill, the mastery icon slot, name, level number, level-up button and the
+/// "Lv" caption (its `SubSection` carries `UIIT_STT_LEVEL_LV`).
+const BOARD_SCROLL_ID: i32 = 10;
+const HEADER_ICON_ID: i32 = 11;
+const HEADER_NAME_ID: i32 = 12;
+const HEADER_LEVEL_ID: i32 = 13;
+const HEADER_LEVELUP_ID: i32 = 14;
+const HEADER_LV_ID: i32 = 15;
+/// `ifskill_mastery.txt`: a mastery tab's caption.
+const TAB_TITLE: &str = "GDR_STM_STATIC_TITLE";
 const ICON_SIZE: f32 = 32.0;
 /// The 20x20 branch glyph inside its socket frame (ifskill_group.txt).
 const BRANCH_ICON_SIZE: f32 = 20.0;
@@ -146,26 +144,50 @@ const ART: &str = "media://interface/skill/";
 #[derive(Component)]
 pub struct SkillWindowRoot;
 
-/// The tab + board area; children rebuilt on refresh.
+/// The page (`GDR_SKILL`, 364×333), pushed [`PAGE_TOP`] into the content.
+/// The data-driven controls are spawned into it once the files load.
+#[derive(Component)]
+pub struct SkillPageNode;
+
+/// The tab + board area (page space); children rebuilt on refresh.
 #[derive(Component)]
 pub struct SkillBoardNode;
+
+/// Where the branch rows go (page space), from `GDR_SKILLBOARD_BOARD` —
+/// inserted on the [`SkillBoardNode`] once the layout is spawned; the
+/// refresh waits for it.
+#[derive(Component, Clone, Copy)]
+pub struct SkillBoardArea {
+    pub rows: Rect,
+    /// A mastery tab's caption rect, tab-local (`ifskill_mastery.txt`
+    /// `GDR_STM_STATIC_TITLE`).
+    pub tab_title: (f32, f32, f32, f32),
+}
 
 /// The scrollable branch-row list of the selected mastery.
 #[derive(Component)]
 pub struct SkillRowsNode;
 
-/// SP number in the bottom box.
-#[derive(Component)]
-pub struct SkillSpText;
+/// A text the refresh repaints, bound to its resinfo control by `ID`.
+#[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SkillText {
+    /// SP number in the bottom box (`ifskill.txt` id 22).
+    Sp,
+    /// Total mastery level in the bottom box (`ifskill.txt` id 24).
+    MasteryTotal,
+    /// The selected mastery's name (`ifskillboard.txt` id 12).
+    MasteryName,
+    /// The selected mastery's level (`ifskillboard.txt` id 13).
+    MasteryLevel,
+}
 
-/// Total-mastery-level number in the bottom box.
+/// The header's mastery icon slot (`ifskillboard.txt` id 11).
 #[derive(Component)]
-pub struct SkillMasteryTotalText;
+pub struct SkillHeaderIcon;
 
-/// The window's content node while its data-driven bottom bar waits for
-/// `ifskill.txt` to load.
+/// The page while its data-driven parts wait for the resinfo files.
 #[derive(Component)]
-pub struct SkillBottomBarPending;
+pub struct SkillLayoutPending;
 
 /// The floating hover tooltip (title + description).
 #[derive(Component)]
@@ -249,7 +271,9 @@ pub fn spawn_skill_window(
         return;
     };
     *state = SkillWindowState::default();
-    layouts.request(&asset_server, LAYOUT_FILE);
+    for file in [LAYOUT_FILE, BOARD_FILE, TAB_FILE] {
+        layouts.request(&asset_server, file);
+    }
     let s = hud_scale();
 
     let window = spawn_game_window(
@@ -344,97 +368,260 @@ pub fn spawn_skill_window(
             ));
         });
 
-    commands
-        .entity(window.content)
-        // the bottom SP bar is built from ifskill.txt once it has loaded
-        .insert(SkillBottomBarPending)
-        .with_children(|content| {
-            // tabs + mastery board, rebuilt by the refresh
-            content.spawn((
-                SkillBoardNode,
+    commands.entity(window.content).with_children(|content| {
+        content
+            .spawn((
+                SkillPageNode,
+                // the chrome, board and SP bar come from resinfo once loaded
+                SkillLayoutPending,
                 Node {
                     position_type: PositionType::Absolute,
                     left: Val::Px(0.0),
-                    top: Val::Px(0.0),
+                    top: Val::Px(PAGE_TOP * s),
                     width: Val::Px(CONTENT_W * s),
-                    height: Val::Px(BOTTOM_Y * s),
+                    height: Val::Px(PAGE_H * s),
                     ..default()
                 },
-            ));
-        });
+                Pickable::IGNORE,
+            ))
+            .with_children(|page| {
+                // tabs + rows, rebuilt by the refresh; above the data-driven
+                // chrome (spawned later, so it would otherwise draw on top)
+                page.spawn((
+                    SkillBoardNode,
+                    ZIndex(1),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: Val::Px(0.0),
+                        top: Val::Px(0.0),
+                        width: Val::Px(CONTENT_W * s),
+                        height: Val::Px(PAGE_H * s),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ));
+            });
+    });
 }
 
-/// Spawn the bottom SP bar (skl_wnd_box art, the SP and total-mastery
-/// captions and numbers) from `ifskill.txt`, the first window part built by
-/// [`spawn_controls`] instead of from transcribed constants.
+/// Spawn the data-placed part of the page from `ifskill.txt` and
+/// `ifskillboard.txt` with [`spawn_controls`], and bind it by control ID:
 ///
-/// Runs until the file has loaded (or failed to), then binds the two number
-/// labels to the markers the refresh writes.
-pub fn spawn_skill_bottom_bar(
+/// - `Create`: the page frame, the tab strip's backdrop tile and the board's
+///   `int_window_` frame;
+/// - `MainSkillWnd`: the SP bar (box art plus captions and numbers);
+/// - the board's own controls, board-local inside the board rect: the
+///   `skl_mastery_subject` band with its icon, name, level-up button and
+///   "Lv N", and the scroll region whose rect the rows take.
+///
+/// Runs until the files have loaded (or one failed to).
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_skill_layout(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     fonts: Res<FontAssets>,
     ui_strings: Res<ClientUiStrings>,
     layouts: Res<HudLayouts>,
     texts: Res<Assets<InterfaceText>>,
-    pending: Query<Entity, With<SkillBottomBarPending>>,
+    pending: Query<Entity, With<SkillLayoutPending>>,
+    boards: Query<Entity, With<SkillBoardNode>>,
 ) {
-    let Ok(content) = pending.single() else {
+    let Ok(page) = pending.single() else {
         return;
     };
-    let Some(file) = layouts.get(LAYOUT_FILE, &texts) else {
-        if layouts.failed(LAYOUT_FILE, &asset_server) {
-            warn!("skill window: resinfo/{LAYOUT_FILE} did not load; no SP bar");
-            commands.entity(content).remove::<SkillBottomBarPending>();
-        }
+    let files = [LAYOUT_FILE, BOARD_FILE, TAB_FILE];
+    if let Some(failed) = files.iter().find(|f| layouts.failed(f, &asset_server)) {
+        warn!("skill window: resinfo/{failed} did not load; the window stays empty");
+        commands.entity(page).remove::<SkillLayoutPending>();
+        return;
+    }
+    let (Some(file), Some(board_file)) = (
+        layouts.get(LAYOUT_FILE, &texts),
+        layouts.get(BOARD_FILE, &texts),
+    ) else {
         return;
     };
-    commands.entity(content).remove::<SkillBottomBarPending>();
-    let Some(section) = section_with(file, BOTTOM_BOX) else {
-        warn!("skill window: {BOTTOM_BOX} not in resinfo/{LAYOUT_FILE}; no SP bar");
+    if layouts.get(TAB_FILE, &texts).is_none() {
         return;
-    };
-    let controls = section.structs.iter().filter(|e| {
-        e.name == BOTTOM_BOX
-            || matches!(e.entries.get("ID"), Some(Value::Integer(id)) if BOTTOM_IDS.contains(id))
-    });
-    // the bar's labels were drawn 8pt in the `two` face before; FontIndex is
-    // [U] for this client (see layout.rs), so the face stays ours
-    let font = TextFont {
+    }
+    commands.entity(page).remove::<SkillLayoutPending>();
+    let s = hud_scale();
+    let font = |size: f32| TextFont {
         font: fonts.two.clone().into(),
-        font_size: FontSize::Px(8.0),
+        font_size: FontSize::Px(size),
         ..default()
     };
+
+    // page chrome + board frame (`Create`)
+    let Some(create) = section_with(file, BOARD) else {
+        warn!("skill window: {BOARD} not in resinfo/{LAYOUT_FILE}");
+        return;
+    };
+    let board_rect = control_rect(control(create, BOARD).expect("section_with found it"));
+    spawn_controls(
+        &mut commands,
+        &asset_server,
+        &ui_strings,
+        &font(8.0),
+        create.structs.iter(),
+        page,
+        s,
+    );
+
+    // the SP bar (`MainSkillWnd`); its numbers are repainted by the refresh.
+    // The labels keep our `two` face at 8pt: FontIndex is [U] for this
+    // client (see layout.rs).
+    if let Some(section) = section_with(file, BOTTOM_BOX)
+        .filter(|section| section.structs.iter().any(|e| has_id(e, 22)))
+    {
+        let controls = section
+            .structs
+            .iter()
+            .filter(|e| e.name == BOTTOM_BOX || BOTTOM_IDS.iter().any(|id| has_id(e, *id)));
+        let spawned = spawn_controls(
+            &mut commands,
+            &asset_server,
+            &ui_strings,
+            &font(8.0),
+            controls.collect::<Vec<_>>().into_iter(),
+            page,
+            s,
+        );
+        for (id, key, fallback) in BOTTOM_CAPTIONS {
+            let unset = control_by_id(section, id).is_some_and(
+                |e| !matches!(e.entries.get("Text"), Some(Value::Str(t)) if !t.is_empty()),
+            );
+            if let (true, Some(&text)) = (unset, spawned.text_by_id.get(&id)) {
+                commands
+                    .entity(text)
+                    .insert(Text::new(ui_strings.get_or(key, fallback)));
+            }
+        }
+        bind_text(&mut commands, &spawned, 22, SkillText::Sp);
+        bind_text(&mut commands, &spawned, 24, SkillText::MasteryTotal);
+    } else {
+        warn!("skill window: no SP bar (`MainSkillWnd`) in resinfo/{LAYOUT_FILE}");
+    }
+
+    // the board's own controls, board-local
+    let Some(board_section) =
+        section_with(board_file, "GDR_SKILLBOARD_MASTERYBOARD").or_else(|| board_file.0.first())
+    else {
+        warn!("skill window: resinfo/{BOARD_FILE} is empty");
+        return;
+    };
+    let (bx, by, bw, bh) = board_rect;
+    let board = commands
+        .spawn((
+            Name::new("Skill board"),
+            abs_node(board_rect, s),
+            Pickable::IGNORE,
+            ChildOf(page),
+        ))
+        .id();
+    let header = board_section
+        .structs
+        .iter()
+        .filter(|e| !has_id(e, BOARD_SCROLL_ID));
     let spawned = spawn_controls(
         &mut commands,
         &asset_server,
         &ui_strings,
-        &font,
-        controls.collect::<Vec<_>>().into_iter(),
-        content,
-        hud_scale(),
+        &font(9.0),
+        header.collect::<Vec<_>>().into_iter(),
+        board,
+        s,
     );
-    for (id, key, fallback) in BOTTOM_CAPTIONS {
-        let unset = control_by_id(section, id).is_some_and(
-            |e| !matches!(e.entries.get("Text"), Some(Value::Str(t)) if !t.is_empty()),
-        );
-        if let (true, Some(&text)) = (unset, spawned.text_by_id.get(&id)) {
-            commands
-                .entity(text)
-                .insert(Text::new(ui_strings.get_or(key, fallback)));
-        }
+    bind_text(
+        &mut commands,
+        &spawned,
+        HEADER_NAME_ID,
+        SkillText::MasteryName,
+    );
+    bind_text(
+        &mut commands,
+        &spawned,
+        HEADER_LEVEL_ID,
+        SkillText::MasteryLevel,
+    );
+    if let Some(&caption) = spawned.text_by_id.get(&HEADER_LV_ID) {
+        // the caption's key is in `SubSection`, not `Text`
+        let key = control_by_id(board_section, HEADER_LV_ID)
+            .and_then(|e| match e.entries.get("SubSection") {
+                Some(Value::Str(key)) if !key.is_empty() => Some(key.as_str()),
+                _ => None,
+            })
+            .unwrap_or("UIIT_STT_LEVEL_LV");
+        commands
+            .entity(caption)
+            .insert(Text::new(ui_strings.get_or(key, "Lv")));
     }
-    match spawned.text_by_id.get(&22) {
-        Some(&text) => {
-            commands.entity(text).insert(SkillSpText);
-        }
-        None => warn!("skill window: {LAYOUT_FILE} has no SP number label (id 22)"),
+    if let Some(&icon) = spawned.by_id.get(&HEADER_ICON_ID) {
+        commands
+            .entity(icon)
+            .insert((SkillHeaderIcon, ImageNode::default(), Visibility::Hidden));
     }
-    match spawned.text_by_id.get(&24) {
+    if let Some(&button) = spawned.by_id.get(&HEADER_LEVELUP_ID) {
+        commands
+            .entity(button)
+            .insert((
+                MasteryPlusButton { mastery: 0 },
+                Button,
+                Hovered::default(),
+                Pickable::default(),
+                ImageButtonStyle {
+                    normal: asset_server.load(format!("{ART}skl_mastery_levelup.ddj")),
+                    hover: asset_server.load(format!("{ART}skl_mastery_levelup_focus.ddj")),
+                    press: asset_server.load(format!("{ART}skl_mastery_levelup_press.ddj")),
+                    ..Default::default()
+                },
+                Visibility::Hidden,
+            ))
+            .observe(on_mastery_plus);
+    }
+
+    // the rows' area: the scroll region, board-local in the data
+    let rows = control_by_id(board_section, BOARD_SCROLL_ID)
+        .map(control_rect)
+        .unwrap_or_else(|| {
+            warn!("skill window: no scroll region (id {BOARD_SCROLL_ID}) in {BOARD_FILE}");
+            (0.0, 0.0, bw, bh)
+        });
+    let tab_title = layouts
+        .get(TAB_FILE, &texts)
+        .and_then(|f| section_with(f, TAB_TITLE))
+        .and_then(|section| control(section, TAB_TITLE))
+        .map(control_rect)
+        .unwrap_or((0.0, 0.0, TAB_W, TAB_H));
+    let area = SkillBoardArea {
+        rows: Rect::new(
+            bx + rows.0,
+            by + rows.1,
+            bx + rows.0 + rows.2,
+            by + rows.1 + rows.3,
+        ),
+        tab_title,
+    };
+    for entity in &boards {
+        commands.entity(entity).insert(area);
+    }
+}
+
+fn has_id(element: &crate::assets::resinfo::interface_text::Element, id: i32) -> bool {
+    matches!(element.entries.get("ID"), Some(Value::Integer(v)) if *v == id)
+}
+
+fn bind_text(
+    commands: &mut Commands,
+    spawned: &crate::plugins::hud::layout::LayoutEntities,
+    id: i32,
+    field: SkillText,
+) {
+    match spawned.text_by_id.get(&id) {
         Some(&text) => {
-            commands.entity(text).insert(SkillMasteryTotalText);
+            commands.entity(text).insert(field);
         }
-        None => warn!("skill window: {LAYOUT_FILE} has no mastery total label (id 24)"),
+        None => warn!("skill window: no {field:?} label (id {id}) in the layout"),
     }
 }
 
@@ -866,16 +1053,26 @@ fn branch_tooltip(
 /// Rebuild the tab rows + the selected mastery board, repaint SP numbers.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
-/// The window's two header text queries, bundled to keep
+/// The data-driven controls the refresh repaints, bundled to keep
 /// [`refresh_skill_window`] under Bevy's 16-system-param limit.
 #[derive(bevy::ecs::system::SystemParam)]
-pub struct SkillHeaderTexts<'w, 's> {
-    sp: Query<'w, 's, &'static mut Text, (With<SkillSpText>, Without<SkillMasteryTotalText>)>,
-    total: Query<'w, 's, &'static mut Text, (With<SkillMasteryTotalText>, Without<SkillSpText>)>,
+pub struct SkillHeader<'w, 's> {
+    texts: Query<'w, 's, (&'static mut Text, &'static SkillText)>,
+    icon: Query<'w, 's, (&'static mut ImageNode, &'static mut Visibility), With<SkillHeaderIcon>>,
+    level_up: Query<
+        'w,
+        's,
+        (
+            &'static mut MasteryPlusButton,
+            &'static mut ImageNode,
+            &'static mut Visibility,
+        ),
+        Without<SkillHeaderIcon>,
+    >,
 }
 
 pub fn refresh_skill_window(
-    boards: Query<Entity, With<SkillBoardNode>>,
+    boards: Query<(Entity, Option<&SkillBoardArea>), With<SkillBoardNode>>,
     mut state: ResMut<SkillWindowState>,
     race: Res<SkillTreeRace>,
     masteries: Res<ClientMasteryData>,
@@ -889,23 +1086,28 @@ pub fn refresh_skill_window(
     asset_server: Res<AssetServer>,
     config: Res<crate::plugins::config::ClientConfig>,
     rows_scroll: Query<&ScrollPosition, With<SkillRowsNode>>,
-    mut header_texts: SkillHeaderTexts,
+    mut header: SkillHeader,
     mut commands: Commands,
 ) {
-    let Ok(board) = boards.single() else {
+    let Ok((board, area)) = boards.single() else {
         return;
     };
-    for mut text in header_texts.sp.iter_mut() {
-        text.0 = progress.skill_points.to_string();
-    }
+    // the board waits for its layout (spawn_skill_layout)
+    let Some(area) = area.copied() else {
+        return;
+    };
     let total: u32 = book
         .masteries
         .iter()
         .filter(|(id, _)| race.owns_mastery(**id))
         .map(|(_, level)| level)
         .sum();
-    for mut text in header_texts.total.iter_mut() {
-        text.0 = total.to_string();
+    for (mut text, field) in header.texts.iter_mut() {
+        match field {
+            SkillText::Sp => text.0 = progress.skill_points.to_string(),
+            SkillText::MasteryTotal => text.0 = total.to_string(),
+            _ => {}
+        }
     }
 
     // remember the live scroll so a learn/level-up rebuild keeps the view in
@@ -939,6 +1141,49 @@ pub fn refresh_skill_window(
     let state = state.bypass_change_detection();
     state.top_tab = top_tab;
     state.mastery = selected_mastery;
+
+    // the data-driven header band: icon, name, level, level-up button
+    let mastery =
+        selected_mastery.and_then(|id| tab_masteries.iter().find(|m| m.id == id).copied());
+    let level = selected_mastery.map_or(0, |id| book.mastery_level(id));
+    for (mut text, field) in header.texts.iter_mut() {
+        match field {
+            SkillText::MasteryName => {
+                text.0 = selected_mastery.map_or_else(String::new, |id| {
+                    format!("{} Mastery", mastery_name(id, &masteries, &ui_strings))
+                })
+            }
+            SkillText::MasteryLevel => {
+                text.0 = selected_mastery.map_or_else(String::new, |_| level.to_string())
+            }
+            _ => {}
+        }
+    }
+    for (mut image, mut visibility) in header.icon.iter_mut() {
+        match mastery.and_then(|m| m.icon.clone()) {
+            Some(icon) => {
+                image.image = asset_server.load(icon);
+                *visibility = Visibility::Inherited;
+            }
+            None => *visibility = Visibility::Hidden,
+        }
+    }
+    // offline rule: capped by character level; the practice box confirms
+    let can_raise = level < progress.level as u32;
+    for (mut button, mut image, mut visibility) in header.level_up.iter_mut() {
+        match selected_mastery {
+            Some(id) => {
+                button.mastery = id;
+                image.color = if can_raise {
+                    Color::WHITE
+                } else {
+                    Color::srgb(0.45, 0.45, 0.45)
+                };
+                *visibility = Visibility::Inherited;
+            }
+            None => *visibility = Visibility::Hidden,
+        }
+    }
 
     let text_font = |size: f32| TextFont {
         font: fonts.two.clone().into(),
@@ -981,43 +1226,6 @@ pub fn refresh_skill_window(
                 ));
             };
 
-        // the board frame ring, spawned first so the sub-mastery tabs and
-        // board content draw over it. Mids/sides overlap their neighbors
-        // 1 unit against fractional-position AA seams (see game_window.rs).
-        let fp = BOARD_FRAME_PIECE;
-        let fw = BOARD_W;
-        let fh = BOARD_FRAME_H;
-        let frame_pieces = [
-            ((0.0, 0.0, fp, fp), "left_up"),
-            ((fp - 1.0, 0.0, fw - 2.0 * fp + 2.0, fp), "mid_up"),
-            ((fw - fp, 0.0, fp, fp), "right_up"),
-            ((0.0, fp - 1.0, fp, fh - 2.0 * fp + 2.0), "left_side"),
-            ((fw - fp, fp - 1.0, fp, fh - 2.0 * fp + 2.0), "right_side"),
-            ((0.0, fh - fp, fp, fp), "left_down"),
-            ((fp - 1.0, fh - fp, fw - 2.0 * fp + 2.0, fp), "mid_down"),
-            ((fw - fp, fh - fp, fp, fp), "right_down"),
-        ];
-        for ((x, y, w, h), piece) in frame_pieces {
-            board.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px((BOARD_X + x) * s),
-                    top: Val::Px((BOARD_FRAME_Y + y) * s),
-                    width: Val::Px(w * s),
-                    height: Val::Px(h * s),
-                    ..default()
-                },
-                ImageNode {
-                    image: asset_server.load(format!(
-                        "media://interface/inventory/int_window_{piece}.ddj"
-                    )),
-                    image_mode: NodeImageMode::Stretch,
-                    ..default()
-                },
-                Pickable::IGNORE,
-            ));
-        }
-
         // top-level tree tabs
         for (idx, label) in top_tabs.iter().enumerate() {
             let on = idx as u8 == top_tab;
@@ -1030,8 +1238,8 @@ pub fn refresh_skill_window(
                     ZIndex(2),
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px((4.0 + idx as f32 * TOP_TAB_W) * s),
-                        top: Val::Px(0.0),
+                        left: Val::Px((TOP_TAB_X + idx as f32 * TOP_TAB_PITCH) * s),
+                        top: Val::Px(TOP_TAB_Y * s),
                         width: Val::Px(TOP_TAB_W * s),
                         height: Val::Px(TOP_TAB_H * s),
                         ..default()
@@ -1056,7 +1264,7 @@ pub fn refresh_skill_window(
                     ZIndex(2),
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px((4.0 + idx as f32 * (TAB_W + 2.0)) * s),
+                        left: Val::Px((MASTERY_TABS_X + idx as f32 * TAB_W) * s),
                         top: Val::Px(MASTERY_TABS_Y * s),
                         width: Val::Px(TAB_W * s),
                         height: Val::Px(TAB_H * s),
@@ -1074,7 +1282,7 @@ pub fn refresh_skill_window(
                         tab,
                         mastery_name(mastery.id, &masteries, &ui_strings),
                         on,
-                        (0.0, TAB_W, 9.0),
+                        (area.tab_title.0, area.tab_title.2, area.tab_title.1),
                     )
                 });
         }
@@ -1082,136 +1290,6 @@ pub fn refresh_skill_window(
         let Some(mastery_id) = selected_mastery else {
             return;
         };
-        let mastery = tab_masteries.iter().find(|m| m.id == mastery_id).copied();
-        let level = book.mastery_level(mastery_id);
-
-        // mastery header band (raised above the rows for picking, like the
-        // tabs)
-        board
-            .spawn((
-                ZIndex(1),
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(BOARD_X * s),
-                    top: Val::Px(HEADER_Y * s),
-                    width: Val::Px(HEADER_W * s),
-                    height: Val::Px(HEADER_H * s),
-                    ..default()
-                },
-                ImageNode {
-                    image: asset_server.load(format!("{ART}skl_mastery_subject.ddj")),
-                    image_mode: NodeImageMode::Stretch,
-                    ..default()
-                },
-            ))
-            .with_children(|header| {
-                if let Some(icon) = mastery.and_then(|m| m.icon.clone()) {
-                    header.spawn((
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(7.0 * s),
-                            top: Val::Px(7.0 * s),
-                            width: Val::Px(ICON_SIZE * s),
-                            height: Val::Px(ICON_SIZE * s),
-                            ..default()
-                        },
-                        ImageNode {
-                            image: asset_server.load(icon),
-                            image_mode: NodeImageMode::Stretch,
-                            ..default()
-                        },
-                        Pickable::IGNORE,
-                    ));
-                }
-                header.spawn((
-                    Text::new(format!(
-                        "{} Mastery",
-                        mastery_name(mastery_id, &masteries, &ui_strings)
-                    )),
-                    text_font(9.0),
-                    TextColor(Color::srgb(0.92, 0.88, 0.72)),
-                    Node {
-                        position_type: PositionType::Absolute,
-                        left: Val::Px(48.0 * s),
-                        top: Val::Px(15.0 * s),
-                        ..default()
-                    },
-                    Pickable::IGNORE,
-                ));
-                // mastery level-up button (offline rule: capped by character
-                // level; the practice box confirms)
-                let can_raise = level < progress.level as u32;
-                let style = ImageButtonStyle {
-                    normal: asset_server.load(format!("{ART}skl_mastery_levelup.ddj")),
-                    hover: asset_server.load(format!("{ART}skl_mastery_levelup_focus.ddj")),
-                    press: asset_server.load(format!("{ART}skl_mastery_levelup_press.ddj")),
-                    ..Default::default()
-                };
-                header
-                    .spawn((
-                        MasteryPlusButton {
-                            mastery: mastery_id,
-                        },
-                        Button,
-                        Hovered::default(),
-                        Node {
-                            position_type: PositionType::Absolute,
-                            left: Val::Px(219.0 * s),
-                            top: Val::Px(12.0 * s),
-                            width: Val::Px(64.0 * s),
-                            height: Val::Px(20.0 * s),
-                            ..default()
-                        },
-                        ImageNode {
-                            image: style.normal.clone(),
-                            image_mode: NodeImageMode::Stretch,
-                            color: if can_raise {
-                                Color::WHITE
-                            } else {
-                                Color::srgb(0.45, 0.45, 0.45)
-                            },
-                            ..default()
-                        },
-                        style,
-                    ))
-                    .observe(on_mastery_plus);
-                // the "Lv" caption is its own localized static in vanilla
-                // (GDR_SKILLBOARD_STATIC_LV, UIIT_STT_LEVEL_LV) — only the
-                // number lives in the level box next to it.
-                let level_cell =
-                    |parent: &mut ChildSpawnerCommands, x: f32, w: f32, value: String| {
-                        parent
-                            .spawn((
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: Val::Px(x * s),
-                                    top: Val::Px(LEVEL_BOX.1 * s),
-                                    width: Val::Px(w * s),
-                                    height: Val::Px(LEVEL_BOX.3 * s),
-                                    justify_content: JustifyContent::Center,
-                                    align_items: AlignItems::Center,
-                                    ..default()
-                                },
-                                Pickable::IGNORE,
-                            ))
-                            .with_children(|cell| {
-                                cell.spawn((
-                                    Text::new(value),
-                                    text_font(9.0),
-                                    TextColor(Color::srgb(0.92, 0.88, 0.72)),
-                                    Pickable::IGNORE,
-                                ));
-                            });
-                    };
-                level_cell(
-                    header,
-                    LV_LABEL_BOX.0,
-                    LV_LABEL_BOX.2,
-                    ui_strings.get_or("UIIT_STT_LEVEL_LV", "Lv").to_string(),
-                );
-                level_cell(header, LEVEL_BOX.0, LEVEL_BOX.2, level.to_string());
-            });
-
         // scrollable branch rows (the scrollbar takes the right gutter)
         board
             .spawn((
@@ -1219,10 +1297,10 @@ pub fn refresh_skill_window(
                 Hovered::default(),
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px((BOARD_X + ROWS_X) * s),
-                    top: Val::Px(ROWS_Y * s),
+                    left: Val::Px(area.rows.min.x * s),
+                    top: Val::Px(area.rows.min.y * s),
                     width: Val::Px(ROW_W * s),
-                    height: Val::Px(ROWS_H * s),
+                    height: Val::Px(area.rows.height() * s),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(ROW_GAP * s),
                     overflow: Overflow::scroll_y(),
@@ -1297,10 +1375,10 @@ pub fn refresh_skill_window(
                     position_type: PositionType::Absolute,
                     // packed flush against the rows, like vanilla's scroll
                     // region — no bare strip between rows and gutter
-                    left: Val::Px((BOARD_X + ROWS_X + ROW_W) * s),
-                    top: Val::Px(ROWS_Y * s),
+                    left: Val::Px((area.rows.min.x + ROW_W) * s),
+                    top: Val::Px(area.rows.min.y * s),
                     width: Val::Px(SCROLL_W * s),
-                    height: Val::Px(ROWS_H * s),
+                    height: Val::Px(area.rows.height() * s),
                     flex_direction: FlexDirection::Column,
                     ..default()
                 },
@@ -2821,51 +2899,38 @@ pub fn practice_prompt_keys(
 mod test {
     use super::*;
 
-    /// `ifskill.txt` — `GDR_SKILL_FRAME:CIFFrame` is `0,0,364,333`, the same
-    /// extent as the MainPopup page `GDR_SKILL` id 73 (`ifmainpopup.txt:84`).
-    /// The page carries no chrome of its own, so page coordinates *are* our
-    /// content coordinates (MainPopup hosting is #302; #307 is closed).
+    /// The page is `GDR_SKILL_FRAME`'s `0,0,364,333`, and the content area
+    /// adds the 25 units MainPopup leaves above `GDR_SKILL` (`13,63` against
+    /// `13,38` for its other pages) for the tree tabs to hang in.
     #[test]
-    fn skill_page_extent_matches_gdr_skill_frame() {
-        assert_eq!((CONTENT_W, CONTENT_H), (364.0, 333.0));
+    fn the_content_holds_the_page_and_the_tab_overhang() {
+        assert_eq!((CONTENT_W, PAGE_H), (364.0, 333.0));
+        assert_eq!(PAGE_TOP, 63.0 - 38.0);
+        // the tabs start inside the content and end 1 unit inside the page
+        assert!(PAGE_TOP + TOP_TAB_Y >= 0.0);
+        assert_eq!(TOP_TAB_Y + TOP_TAB_H, 1.0);
     }
 
-    /// `ifskill.txt` — `GDR_SKILL_BOARD` (`int_window_`) is `6,29,351,270` and
-    /// `GDR_SKILL_BOTTOM_BOX` sits at y 299, i.e. flush under the board. The
-    /// box's own rect and labels now come from the file at runtime.
+    /// The mastery tabs are butted 68-unit `skl_mastery_tab` art; a race's
+    /// largest tree (4 masteries) must fit the 330-wide strip at x 12, and
+    /// the strip must overlap the board frame's top edge (`GDR_SKILL_BOARD`
+    /// at y 29), not float above it.
     #[test]
-    fn board_frame_and_bottom_box_match_ifskill_rects() {
-        assert_eq!(
-            (BOARD_X, BOARD_FRAME_Y, BOARD_W, BOARD_FRAME_H),
-            (6.0, 29.0, 351.0, 270.0)
-        );
-        assert_eq!(BOTTOM_Y, BOARD_FRAME_Y + BOARD_FRAME_H);
-        assert_eq!(BOTTOM_Y, 299.0);
+    fn mastery_tabs_fit_their_strip_and_meet_the_board() {
+        assert!(4.0 * TAB_W <= 330.0);
+        assert!(MASTERY_TABS_X + 4.0 * TAB_W <= CONTENT_W);
+        assert!(MASTERY_TABS_Y + TAB_H > 29.0);
+        // three tree tabs (EU) fit the page width too
+        assert!(TOP_TAB_X + 2.0 * TOP_TAB_PITCH + TOP_TAB_W <= CONTENT_W);
     }
 
-    /// `ifskillboard.txt` — the "Lv" caption (`GDR_SKILLBOARD_STATIC_LV`,
-    /// id 15) is its own localized static at `267,12,40,24`; only the number
-    /// lives in `GDR_SKILLBOARD_MASTERYLEV` (id 13) at `291,12,46,24`.
+    /// Rows plus the scrollbar gutter, put at the start of
+    /// `GDR_SKILLBOARD_BOARD` (`4,41,342,225` inside the board at `6,29`),
+    /// must stay inside the board's 351-wide frame.
     #[test]
-    fn header_level_boxes_match_ifskillboard_rects() {
-        assert_eq!(LV_LABEL_BOX, (267.0, 12.0, 40.0, 24.0));
-        assert_eq!(LEVEL_BOX, (291.0, 12.0, 46.0, 24.0));
-        // the caption box ends where the number box begins, no overlap
-        assert!(LV_LABEL_BOX.0 + LV_LABEL_BOX.2 <= LEVEL_BOX.0 + LEVEL_BOX.2);
-    }
-
-    /// The scroll region and its gutter are board-local (`ifskillboard.txt`
-    /// `GDR_SKILLBOARD_BOARD` `4,41,342,225`), so they must stay inside the
-    /// board frame's 16px pieces in both axes. The row y is ours — the two tab
-    /// rows above it are not placed by any resinfo file ([U]).
-    #[test]
-    fn rows_and_gutter_stay_inside_the_board_frame() {
-        let inner_right = BOARD_X + BOARD_W - BOARD_FRAME_PIECE;
-        let inner_bottom = BOARD_FRAME_Y + BOARD_FRAME_H - BOARD_FRAME_PIECE;
-        assert!(BOARD_X + ROWS_X >= BOARD_X);
-        assert!(BOARD_X + ROWS_X + ROW_W + SCROLL_W <= inner_right + BOARD_FRAME_PIECE);
-        assert_eq!(ROWS_Y + ROWS_H, inner_bottom);
-        assert!(HEADER_Y + HEADER_H <= ROWS_Y);
+    fn rows_and_gutter_fit_the_board() {
+        let (board_x, board_w, scroll_x) = (6.0, 351.0, 4.0);
+        assert!(board_x + scroll_x + ROW_W + SCROLL_W <= board_x + board_w);
     }
 
     /// `ifskill_slot.txt` id2 — `GDR_STMS_BTN_LEVELUP` is `0,32,32,20`

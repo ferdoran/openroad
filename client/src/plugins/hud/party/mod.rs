@@ -34,6 +34,7 @@ impl Plugin for PartyWindowPlugin {
                         .run_if(not(crate::plugins::settings::keymap::text_field_focused)),
                     model::send_party_invite_request,
                     ui::apply_party_visibility,
+                    ui::spawn_party_layout.run_if(any_with_component::<ui::PartyLayoutPending>),
                     ui::pick_party_row_menu,
                     // Chained on purpose: the painters read what the compute
                     // pass writes, and an unordered tuple would paint last
